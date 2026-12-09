@@ -321,8 +321,8 @@ const FRAG_LIGHTS_END = /* glsl */ `
   if (gTrans > 0.0) {
     float tb = clamp(-dot(normal, uBackDir), 0.0, 1.0);
     float tk = clamp(-dot(normal, uKeyDir), 0.0, 1.0);
-    vec3 tint = pow(gAlbedo, vec3(0.75)) * vec3(1.05, 1.1, 0.55);
-    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * 0.55 + uKeyCol * tk * 0.3);
+    vec3 tint = pow(gAlbedo, vec3(0.8)) * vec3(0.8, 1.05, 0.35);
+    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * 0.3 + uKeyCol * tk * 0.16);
   }
   // rim light
   float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);

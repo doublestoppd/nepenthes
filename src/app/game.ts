@@ -1,0 +1,406 @@
+// Game glue: owns the plant state, time, care actions, saving and the stage.
+import * as THREE from 'three';
+import { DRAIN_DAYS, mist as mistCare, mood, water as waterCare } from '../engine/care';
+import { advance, createPlant, feedPitcher, findPitcher, livePitchers, plantStage } from '../engine/grow';
+import { FEED_INTERVAL_DAYS, canFeed, pitcherStage } from '../engine/timeline';
+import { type GrowthParams, type PlantState, DEFAULT_PARAMS } from '../engine/types';
+import { type LookSettings, DEFAULT_LOOK, Stage } from '../render/stage';
+import { Sound } from './sound';
+
+const SAVE_KEY = 'nepenthes.save.v1';
+/** game days per real second */
+export const SPEEDS = [0.08, 0.35, 1.5];
+export const SPEED_LABELS = ['1×', '4×', '20×'];
+
+export interface SelectedInfo {
+  id: number;
+  name: string;
+  kind: string;
+  stage: string;
+  ageDays: number;
+  fedCount: number;
+  canFeed: boolean;
+  feedHint: string;
+}
+
+export interface Snapshot {
+  seed: number;
+  stage: string;
+  pitchers: number;
+  day: number;
+  mood: string;
+  water: number;
+  mist: number;
+  food: number;
+  health: number;
+  playing: boolean;
+  speedIdx: number;
+  replaying: boolean;
+  replayDay: number;
+  sound: boolean;
+  selected: SelectedInfo | null;
+  toast: string;
+  toastAt: number;
+  welcome: boolean;
+  params: GrowthParams;
+  look: LookSettings;
+  hour: number;
+  fps: number;
+  calls: number;
+  triangles: number;
+  plantTriangles: number;
+  organs: number;
+  stems: number;
+  wide: boolean;
+}
+
+interface SaveFile {
+  v: 1;
+  plant: PlantState;
+  look: LookSettings;
+  speedIdx: number;
+  sound: boolean;
+}
+
+export class Game {
+  readonly stage: Stage;
+  readonly sound = new Sound();
+  plant: PlantState;
+  playing = false;
+  speedIdx = 1;
+  selected: number | null = null;
+  private replayT: number | null = null;
+  private replayRate = 1;
+  private welcome = false;
+  private toast = '';
+  private toastAt = 0;
+  private listeners = new Set<() => void>();
+  private snap: Snapshot;
+  private last = 0;
+  private sinceSnap = 0;
+  private sinceSave = 0;
+  private raf = 0;
+  private follow = true;
+  private demo = false;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.stage = new Stage(canvas);
+    // ?demo=1&seed=7&day=90&hour=14 shows a pre-grown plant without touching the saved game (used for screenshots)
+    const q = new URLSearchParams(location.search);
+    this.demo = q.has('demo');
+    const saved = this.demo ? null : this.load();
+    if (this.demo) {
+      this.plant = createPlant(Number(q.get('seed') ?? 7));
+      const days = Number(q.get('day') ?? 90);
+      for (let d = 0; d < days; d++) {
+        Object.assign(this.plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
+        advance(this.plant, Math.min(1, days - d));
+      }
+      if (q.has('hour')) this.stage.look.hour = Number(q.get('hour'));
+      if (q.has('neglect')) Object.assign(this.plant.care, { water: 0.15, mist: 0.3, food: 0.1 });
+    } else if (saved) {
+      this.plant = saved.plant;
+      this.stage.look = { ...DEFAULT_LOOK, ...saved.look };
+      this.speedIdx = saved.speedIdx ?? 1;
+    } else {
+      this.plant = createPlant(Math.floor(Math.random() * 999999) + 1);
+      this.welcome = true;
+    }
+    this.stage.setPlantBounds(this.plant, this.plant.time);
+    this.stage.rig.frameAll(true);
+    if (this.demo && q.has('zoom')) {
+      this.follow = false;
+      this.stage.rig.setView(Number(q.get('cx') ?? 0), Number(q.get('cy') ?? 0.3), Number(q.get('zoom')));
+    }
+    this.stage.rig.onTap = (x, y) => this.tap(x, y);
+    this.stage.rig.onUserMove = () => {
+      this.follow = this.stage.rig.isWide();
+    };
+    window.addEventListener('resize', this.onResize);
+    document.addEventListener('visibilitychange', this.onHide);
+    window.addEventListener('pagehide', this.onHide);
+    this.snap = this.makeSnapshot();
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('visibilitychange', this.onHide);
+    window.removeEventListener('pagehide', this.onHide);
+    this.sound.dispose();
+  }
+  private onResize = (): void => this.stage.resize();
+  private onHide = (): void => this.save();
+
+  // ------------------------------------------------------------ store API for React
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+  getSnapshot = (): Snapshot => this.snap;
+  private emit(): void {
+    this.snap = this.makeSnapshot();
+    for (const l of this.listeners) l();
+  }
+
+  // ------------------------------------------------------------ loop
+  private tick = (ms: number): void => {
+    this.raf = requestAnimationFrame(this.tick);
+    const dt = Math.min(0.1, this.last ? (ms - this.last) / 1000 : 0.016);
+    this.last = ms;
+    let viewT = this.plant.time;
+    if (this.replayT !== null) {
+      this.replayT += dt * this.replayRate;
+      if (this.replayT >= this.plant.time) {
+        this.replayT = null;
+        this.stage.plant.steps = 500;
+        this.sound.chime();
+        this.emit();
+      } else viewT = this.replayT;
+    } else if (this.playing) {
+      const [x, y, z] = this.stage.growLightDir();
+      advance(this.plant, dt * SPEEDS[this.speedIdx]!, { lightDir: [x, y, z] });
+      viewT = this.plant.time;
+    }
+    this.stage.setPlantBounds(this.plant, viewT);
+    if (this.follow && this.stage.rig.isWide() === false) this.stage.rig.frameAll();
+    else if (this.follow) this.stage.rig.frameAll();
+    const selRow = this.selected !== null ? (findPitcher(this.plant, this.selected)?.pitcher.row ?? -10) : -10;
+    this.sound.daylight = this.stage.daylight;
+    this.stage.frame(dt, this.plant, viewT, selRow);
+    this.sinceSnap += dt;
+    this.sinceSave += dt;
+    if (this.sinceSnap > 0.25) {
+      this.sinceSnap = 0;
+      if (this.selected !== null && !this.stage.plant.spots.has(this.selected) && this.replayT === null) this.selected = null;
+      this.emit();
+    }
+    if (this.sinceSave > 6) {
+      this.sinceSave = 0;
+      this.save();
+    }
+  };
+
+  // ------------------------------------------------------------ snapshot
+  private makeSnapshot(): Snapshot {
+    const st = this.plant, t = this.replayT ?? st.time;
+    const info = this.stage.info();
+    let sel: SelectedInfo | null = null;
+    if (this.selected !== null) {
+      const f = findPitcher(st, this.selected);
+      if (f) {
+        const p = f.pitcher;
+        const stg = pitcherStage(p, t);
+        const last = p.fed.length ? p.fed[p.fed.length - 1]! : -1e9;
+        const wait = FEED_INTERVAL_DAYS - (t - last);
+        sel = {
+          id: p.id,
+          name: p.name,
+          kind: `${p.upper ? 'Upper' : 'Lower'} pitcher · ${p.shape.family} · ${p.look.pattern === 'none' ? 'plain' : p.look.pattern} · ${p.shape.lid} lid`,
+          stage: stg,
+          ageDays: Math.max(0, Math.floor(t - p.startAt)),
+          fedCount: p.fed.length,
+          canFeed: canFeed(p, t),
+          feedHint: stg === 'mature' ? (wait > 0 ? `Still digesting — ready in ${wait.toFixed(1)} days` : 'Ready for an insect') : stg === 'fading' || stg === 'withered' ? 'Too old to feed' : 'Not open yet',
+        };
+      }
+    }
+    return {
+      seed: st.seed,
+      stage: plantStage(st, t),
+      pitchers: livePitchers(st, t).filter((x) => t < x.pitcher.dieAt + 7).length,
+      day: Math.floor(t),
+      mood: mood(st.care),
+      water: st.care.water,
+      mist: st.care.mist,
+      food: st.care.food,
+      health: st.care.health,
+      playing: this.playing,
+      speedIdx: this.speedIdx,
+      replaying: this.replayT !== null,
+      replayDay: Math.floor(t),
+      sound: this.sound.enabled,
+      selected: sel,
+      toast: this.toast,
+      toastAt: this.toastAt,
+      welcome: this.welcome,
+      params: st.params,
+      look: this.stage.look,
+      hour: this.stage.hour,
+      fps: this.stage.fps,
+      calls: info.calls,
+      triangles: info.triangles,
+      plantTriangles: this.stage.plant.stats.triangles,
+      organs: this.stage.plant.stats.units,
+      stems: st.axes.length,
+      wide: this.stage.rig.isWide(),
+    };
+  }
+  private say(text: string): void {
+    this.toast = text;
+    this.toastAt = performance.now();
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ actions
+  private tap(x: number, y: number): void {
+    if (this.replayT !== null) return;
+    const id = this.stage.pick(x, y, this.plant.time);
+    if (id !== this.selected) this.sound.click();
+    this.selected = id;
+    this.emit();
+  }
+  dismissWelcome(watch: boolean): void {
+    this.welcome = false;
+    if (watch) {
+      this.playing = true;
+      this.speedIdx = 2;
+    }
+    this.save();
+    this.emit();
+  }
+  newPlant(seed?: number): void {
+    const s = seed && seed > 0 ? Math.floor(seed) : Math.floor(Math.random() * 999999) + 1;
+    const params = { ...this.plant.params };
+    this.plant = createPlant(s, params);
+    this.selected = null;
+    this.replayT = null;
+    this.follow = true;
+    this.stage.setPlantBounds(this.plant, 0);
+    this.stage.rig.frameAll();
+    this.save();
+    this.say(`New seed ${s} sown`);
+  }
+  togglePlay(): void {
+    this.playing = !this.playing;
+    this.sound.click();
+    this.emit();
+  }
+  cycleSpeed(): void {
+    this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
+    this.sound.click();
+    this.emit();
+  }
+  water(): void {
+    if (this.plant.care.water > 0.92) return this.say('The soil is already wet');
+    waterCare(this.plant.care);
+    this.sound.water();
+    this.say('Watered');
+  }
+  mist(): void {
+    if (this.plant.care.mist > 0.92) return this.say('The air is already humid');
+    mistCare(this.plant.care);
+    this.sound.mist();
+    this.say('Misted');
+  }
+  /** Feed the selected pitcher, or failing that the one that has waited longest. */
+  feed(id?: number): void {
+    const st = this.plant;
+    let target = id ?? this.selected ?? undefined;
+    if (target === undefined) {
+      const ready = livePitchers(st).filter((x) => canFeed(x.pitcher, st.time) && this.stage.plant.spots.has(x.pitcher.id));
+      ready.sort((a, b) => (a.pitcher.fed[a.pitcher.fed.length - 1] ?? -1) - (b.pitcher.fed[b.pitcher.fed.length - 1] ?? -1));
+      target = ready[0]?.pitcher.id;
+      if (target === undefined) return this.say(livePitchers(st).length ? 'No pitcher is ready for an insect yet' : 'There are no pitchers yet');
+    }
+    const f = findPitcher(st, target);
+    const spot = this.stage.plant.spots.get(target);
+    if (!f || !spot) return;
+    if (!canFeed(f.pitcher, st.time)) {
+      const stg = pitcherStage(f.pitcher, st.time);
+      return this.say(stg === 'mature' ? `${f.pitcher.name} is still digesting` : stg === 'fading' || stg === 'withered' ? `${f.pitcher.name} is too old to feed` : `${f.pitcher.name} is not open yet`);
+    }
+    this.sound.feed();
+    const tid = target;
+    this.stage.life.dive(new THREE.Vector3(...spot.anchors.mouth), new THREE.Vector3(...spot.anchors.throat), () => {
+      if (feedPitcher(this.plant, tid)) this.say(`${f.pitcher.name} caught an insect`);
+    });
+  }
+  select(id: number | null): void {
+    this.selected = id;
+    this.emit();
+  }
+  lookCloser(): void {
+    if (this.selected === null) return;
+    const s = this.stage.plant.spots.get(this.selected);
+    if (!s) return;
+    const H = s.pitcher.shape.height;
+    this.follow = false;
+    this.stage.rig.focus(new THREE.Vector3((s.base[0] + s.anchors.mouth[0]) / 2, s.base[1] + H * 0.62, s.anchors.mouth[2]), H * 0.72);
+    this.emit();
+  }
+  home(): void {
+    this.follow = true;
+    this.stage.rig.frameAll();
+    this.emit();
+  }
+  replay(): void {
+    if (this.replayT !== null) {
+      this.replayT = null;
+      this.stage.plant.steps = 500;
+      return this.emit();
+    }
+    if (this.plant.time < 2) return this.say('Nothing to replay yet — let it grow first');
+    this.selected = null;
+    this.replayT = 0;
+    this.replayRate = this.plant.time / Math.min(40, Math.max(10, this.plant.time / 5));
+    this.stage.plant.steps = 160;
+    this.follow = true;
+    this.emit();
+  }
+  photo(): void {
+    const url = this.stage.photo();
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nepenthes-seed${this.plant.seed}-day${Math.floor(this.plant.time)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    this.say('Photo saved');
+  }
+  toggleSound(): void {
+    this.sound.setEnabled(!this.sound.enabled);
+    this.sound.click();
+    this.save();
+    this.emit();
+  }
+  setParam<K extends keyof GrowthParams>(k: K, v: number): void {
+    this.plant.params = { ...this.plant.params, [k]: v };
+    this.emit();
+  }
+  setLook(patch: Partial<LookSettings>): void {
+    this.stage.look = { ...this.stage.look, ...patch };
+    this.emit();
+  }
+  resetAdvanced(): void {
+    this.plant.params = { ...DEFAULT_PARAMS };
+    this.stage.look = { ...DEFAULT_LOOK };
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ persistence
+  private save(): void {
+    if (this.welcome || this.demo) return;
+    try {
+      const file: SaveFile = { v: 1, plant: this.plant, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
+      localStorage.setItem(SAVE_KEY, JSON.stringify(file));
+    } catch {
+      /* storage full or unavailable: the game still runs */
+    }
+  }
+  private load(): SaveFile | null {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return null;
+      const f = JSON.parse(raw) as SaveFile;
+      if (f.v !== 1 || f.plant?.version !== 1 || !Array.isArray(f.plant.axes)) return null;
+      f.plant.params = { ...DEFAULT_PARAMS, ...f.plant.params };
+      return f;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export const CARE_DAYS = DRAIN_DAYS;

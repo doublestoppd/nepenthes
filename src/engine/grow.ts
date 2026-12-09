@@ -465,11 +465,14 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
 function considerBranching(st: PlantState, env: Env, col: Colliders): void {
   const P = st.params;
   const main = st.axes[0]!;
-  const maxAxes = P.branching >= 1.6 ? 4 : P.branching < 0.2 ? 1 : 3;
-  if (st.axes.length >= maxAxes) return;
-  if (main.nodes.length < main.rosetteNodes + 5 || st.care.health < 0.55) return;
+  // growing shoots at once, and stems in total (old bare stems stay as woody framework)
+  const maxActive = P.branching >= 1.6 ? 3 : P.branching < 0.2 ? 1 : 2;
+  const active = st.axes.filter((a) => !a.ended).length;
+  if (active >= maxActive || st.axes.length >= 7) return;
+  if (main.nodes.length < main.rosetteNodes + 5 || st.care.health < 0.5) return;
   const rng = subRng(st.seed, Math.round(st.time * 4), 31);
-  if (!rng.chance(clamp01(0.4 * P.branching))) return;
+  // a plant with no growing tip left renews itself promptly
+  if (!rng.chance(active === 0 ? 1 : clamp01(0.4 * P.branching))) return;
   const hasBasal = st.axes.some((a) => a.kind === 'basal');
   if (!hasBasal || rng.chance(0.25)) {
     // a basal shoot: pick the freest spot on the soil near the crown

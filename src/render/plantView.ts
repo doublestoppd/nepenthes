@@ -1,0 +1,306 @@
+// Draws a PlantState at a given time. Organs are cached as mesh data and merged
+// into four draw calls: settled organs (static) and developing organs (dynamic),
+// each split into single-sided solids and double-sided sheets.
+import * as THREE from 'three';
+import type { Vec3 } from '../core/vec';
+import { axisTip, flowerPose, leafPose, pitcherPose, tendrilGrow } from '../engine/timeline';
+import type { Axis, LeafOrgan, PitcherOrgan, PlantState } from '../engine/types';
+import { type MeshData, MeshBuilder } from '../geom/mesh';
+import type { PitcherAnchors } from '../geom/pitcher';
+import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit, writeLooks } from '../plantmesh/assemble';
+import { type PlantMaterials, createPlantMaterials, LookTable } from './plantMaterial';
+
+interface Unit {
+  sig: string;
+  solid: MeshData | null;
+  sheet: MeshData | null;
+  settled: boolean;
+  inStatic: boolean;
+  seen: number;
+  an?: LeafUnitAnchors;
+}
+
+export interface PitcherSpot {
+  pitcher: PitcherOrgan;
+  leaf: LeafOrgan;
+  base: Vec3;
+  anchors: PitcherAnchors;
+}
+
+const ATTRS: [keyof MeshData & string, string, number][] = [
+  ['position', 'position', 3],
+  ['normal', 'normal', 3],
+  ['uv', 'uv', 2],
+  ['local', 'aLocal', 3],
+  ['meta', 'aMeta', 4],
+  ['swayPos', 'aSwayPos', 3],
+];
+
+/** A mesh whose buffers are refilled in place from a list of parts. */
+class MergedMesh {
+  readonly mesh: THREE.Mesh;
+  private vcap = 0;
+  private icap = 0;
+  tris = 0;
+  constructor(material: THREE.Material, depth: THREE.Material, private dynamic: boolean) {
+    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.customDepthMaterial = depth;
+    this.mesh.visible = false;
+  }
+  set(parts: MeshData[]): void {
+    let nv = 0, ni = 0;
+    for (const p of parts) {
+      nv += p.vertexCount;
+      ni += p.indexCount;
+    }
+    this.tris = ni / 3;
+    if (nv === 0) {
+      this.mesh.visible = false;
+      return;
+    }
+    let g = this.mesh.geometry;
+    if (nv > this.vcap || ni > this.icap) {
+      g.dispose();
+      g = new THREE.BufferGeometry();
+      this.vcap = Math.ceil(nv * 1.3) + 256;
+      this.icap = Math.ceil(ni * 1.3) + 512;
+      for (const [, name, size] of ATTRS) {
+        const a = new THREE.BufferAttribute(new Float32Array(this.vcap * size), size);
+        if (this.dynamic) a.setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute(name, a);
+      }
+      const idx = new THREE.BufferAttribute(new Uint32Array(this.icap), 1);
+      if (this.dynamic) idx.setUsage(THREE.DynamicDrawUsage);
+      g.setIndex(idx);
+      this.mesh.geometry = g;
+    }
+    let v = 0, i = 0;
+    const index = g.index!.array as Uint32Array;
+    for (const p of parts) {
+      for (const [key, name, size] of ATTRS) (g.getAttribute(name).array as Float32Array).set(p[key] as Float32Array, v * size);
+      const src = p.index;
+      for (let k = 0; k < p.indexCount; k++) index[i + k] = src[k]! + v;
+      v += p.vertexCount;
+      i += p.indexCount;
+    }
+    for (const [, name, size] of ATTRS) {
+      const a = g.getAttribute(name) as THREE.BufferAttribute;
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, nv * size);
+      a.needsUpdate = true;
+    }
+    g.index!.clearUpdateRanges();
+    g.index!.addUpdateRange(0, ni);
+    g.index!.needsUpdate = true;
+    g.setDrawRange(0, ni);
+    this.mesh.visible = true;
+  }
+}
+
+const q = (x: number, steps: number): number => Math.round(x * steps);
+
+export class PlantView {
+  readonly group = new THREE.Group();
+  readonly look = new LookTable();
+  readonly mats: PlantMaterials;
+  readonly spots = new Map<number, PitcherSpot>();
+  private units = new Map<string, Unit>();
+  private staticSolid: MergedMesh;
+  private staticSheet: MergedMesh;
+  private dynSolid: MergedMesh;
+  private dynSheet: MergedMesh;
+  private solidB = new MeshBuilder(1 << 13, 1 << 15);
+  private sheetB = new MeshBuilder(1 << 11, 1 << 13);
+  private frame = 0;
+  private lastStaticAt = -1e9;
+  private staticKey = '';
+  private lookT = -1e9;
+  private plantRef: PlantState | null = null;
+  /** quantisation of growth values; coarser while replaying fast */
+  steps = 500;
+  stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0 };
+
+  constructor() {
+    this.mats = createPlantMaterials(this.look);
+    this.staticSolid = new MergedMesh(this.mats.solid, this.mats.depth, false);
+    this.staticSheet = new MergedMesh(this.mats.sheet, this.mats.depth, false);
+    this.dynSolid = new MergedMesh(this.mats.solid, this.mats.depth, true);
+    this.dynSheet = new MergedMesh(this.mats.sheet, this.mats.depth, true);
+    this.group.add(this.staticSolid.mesh, this.staticSheet.mesh, this.dynSolid.mesh, this.dynSheet.mesh);
+  }
+
+  /** Forget everything (new plant or reload). */
+  reset(): void {
+    this.units.clear();
+    this.spots.clear();
+    this.staticKey = '';
+    this.lastStaticAt = -1e9;
+    this.lookT = -1e9;
+  }
+
+  private leafSig(leaf: LeafOrgan, t: number): { sig: string; settled: boolean } {
+    const s = this.steps;
+    const lp = leafPose(leaf, t);
+    const tg = leaf.tendril ? tendrilGrow(leaf, t) : 1;
+    const p = leaf.tendril?.pitcher;
+    let ps = '', pSettled = true;
+    if (p) {
+      const pp = pitcherPose(p, t);
+      const shown = t >= p.startAt - 0.5;
+      ps = shown ? `${q(pp.grow, s)},${q(pp.lidOpen, s >> 1)},${q(pp.wither, s >> 1)}` : 'x';
+      pSettled = shown && pp.grow >= 1 && pp.lidOpen >= 1 && (pp.wither <= 0 || pp.wither >= 1);
+    }
+    const settled = lp.grow >= 1 && tg >= 1 && pSettled && (lp.wither <= 0 || lp.wither >= 1);
+    return { sig: `${q(lp.grow, s)},${q(tg, s)},${q(lp.wither, s >> 1)}|${ps}`, settled };
+  }
+
+  private axisSig(axis: Axis, t: number): { sig: string; settled: boolean } {
+    const tip = axisTip(axis, t);
+    const last = axis.nodes[axis.nodes.length - 1]!;
+    const settled = axis.ended && t > last.bornAt + 9;
+    // the taper near the tip relaxes over a few days, so include coarse time until settled
+    return { sig: settled ? 'done' : `${q(tip, this.steps >> 2)},${q(t, 4)}`, settled };
+  }
+
+  /** Bring the meshes up to date with the plant at time t. Cheap when nothing changed. */
+  update(st: PlantState, t: number, now: number): void {
+    if (st !== this.plantRef) {
+      this.plantRef = st;
+      this.reset();
+    }
+    this.frame++;
+    let rebuilt = 0, dynDirty = false, membershipChanged = false;
+    this.spots.clear();
+    const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
+      let u = this.units.get(key);
+      if (!u) {
+        u = { sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0 };
+        this.units.set(key, u);
+        membershipChanged = true;
+      }
+      u.seen = this.frame;
+      if (u.sig !== sig) {
+        this.solidB.nv = this.solidB.ni = 0;
+        this.sheetB.nv = this.sheetB.ni = 0;
+        build();
+        u.solid = this.solidB.nv ? this.solidB.finish() : null;
+        u.sheet = this.sheetB.nv ? this.sheetB.finish() : null;
+        u.sig = sig;
+        rebuilt++;
+        if (u.inStatic) membershipChanged = true;
+        else dynDirty = true;
+      }
+      if (u.settled !== settled) {
+        u.settled = settled;
+        membershipChanged = true;
+      }
+    };
+
+    for (const axis of st.axes) {
+      if (t < axis.bornAt) continue;
+      const a = this.axisSig(axis, t);
+      touch('A' + axis.id, a.sig, a.settled, () => buildAxis(this.solidB, axis, t));
+      for (const n of axis.nodes) {
+        const leaf = n.leaf;
+        if (!leaf || t < leaf.bornAt || t >= leaf.shedAt) continue;
+        const l = this.leafSig(leaf, t);
+        const key = 'L' + leaf.id;
+        touch(key, l.sig, l.settled, () => {
+          this.units.get(key)!.an = buildLeafUnit(this.solidB, this.sheetB, leaf, t);
+        });
+        const an = this.units.get(key)!.an;
+        const p = leaf.tendril?.pitcher;
+        if (p && an?.pitcher && an.pitcherBase) this.spots.set(p.id, { pitcher: p, leaf, base: an.pitcherBase, anchors: an.pitcher });
+      }
+      for (const f of axis.flowers) {
+        const pose = flowerPose(f, t);
+        if (!pose.visible) continue;
+        const s = this.steps >> 1;
+        touch('F' + f.id, `${q(pose.grow, s)},${q(pose.bloom, s)},${q(pose.fade, s)}`, false, () => buildFlower(this.solidB, this.sheetB, axis, f, t));
+      }
+    }
+    // drop units that are no longer visible (shed, or time moved backwards)
+    for (const [key, u] of this.units) {
+      if (u.seen !== this.frame) {
+        this.units.delete(key);
+        membershipChanged = true;
+      }
+    }
+
+    // static batch: settled units. Re-merge when membership changes, but not more than a few times a second.
+    let staticStale = false;
+    if (membershipChanged) {
+      let key = '';
+      for (const [k, u] of this.units) if (u.settled) key += k + ':' + u.sig + ';';
+      staticStale = key !== this.staticKey;
+      if (staticStale && now - this.lastStaticAt > 0.35) {
+        const solids: MeshData[] = [], sheets: MeshData[] = [];
+        for (const u of this.units.values()) {
+          u.inStatic = u.settled;
+          if (!u.settled) continue;
+          if (u.solid) solids.push(u.solid);
+          if (u.sheet) sheets.push(u.sheet);
+        }
+        this.staticSolid.set(solids);
+        this.staticSheet.set(sheets);
+        this.staticKey = key;
+        this.lastStaticAt = now;
+        staticStale = false;
+        dynDirty = true;
+      } else {
+        dynDirty = true;
+      }
+    } else if (this.pendingStatic && now - this.lastStaticAt > 0.35) {
+      // a re-merge was postponed by the throttle: do it now
+      const solids: MeshData[] = [], sheets: MeshData[] = [];
+      let key = '';
+      for (const [k, u] of this.units) {
+        u.inStatic = u.settled;
+        if (!u.settled) continue;
+        key += k + ':' + u.sig + ';';
+        if (u.solid) solids.push(u.solid);
+        if (u.sheet) sheets.push(u.sheet);
+      }
+      this.staticSolid.set(solids);
+      this.staticSheet.set(sheets);
+      this.staticKey = key;
+      this.lastStaticAt = now;
+      dynDirty = true;
+    }
+    this.pendingStatic = staticStale;
+
+    if (dynDirty) {
+      const solids: MeshData[] = [], sheets: MeshData[] = [];
+      let n = 0;
+      for (const u of this.units.values()) {
+        if (u.inStatic) continue;
+        n++;
+        if (u.solid) solids.push(u.solid);
+        if (u.sheet) sheets.push(u.sheet);
+      }
+      this.dynSolid.set(solids);
+      this.dynSheet.set(sheets);
+      this.stats.dynamicUnits = n;
+    }
+    if (rebuilt > 0 || Math.abs(t - this.lookT) > 0.04) {
+      writeLooks(st, t, (r, f) => this.look.setRow(r, f));
+      this.lookT = t;
+    }
+    this.mats.uniforms.uPlantTime.value = t;
+    this.stats.triangles = this.staticSolid.tris + this.staticSheet.tris + this.dynSolid.tris + this.dynSheet.tris;
+    this.stats.units = this.units.size;
+    this.stats.rebuilt = rebuilt;
+  }
+  private pendingStatic = false;
+
+  dispose(): void {
+    for (const m of [this.staticSolid, this.staticSheet, this.dynSolid, this.dynSheet]) m.mesh.geometry.dispose();
+    this.mats.solid.dispose();
+    this.mats.sheet.dispose();
+    this.mats.depth.dispose();
+    this.look.texture.dispose();
+  }
+}

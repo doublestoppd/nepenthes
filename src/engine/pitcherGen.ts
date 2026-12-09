@@ -87,7 +87,7 @@ export function makePalette(rng: Rng): Palette {
     : hsl(rng.range(0.2, 0.27), 0.65, 0.42);
   const periStripe: RGB = periKind === 'dark' || periKind === 'red' ? hsl(rng.range(0.11, 0.17), 0.75, 0.55) : hsl(rng.range(0.95, 1.02), 0.7, rng.range(0.18, 0.3));
   const interior: RGB = rng.chance(0.6) ? hsl(rng.range(0.14, 0.24), rng.range(0.4, 0.7), rng.range(0.55, 0.72)) : mixRgb(body, [0.9, 0.85, 0.6], 0.55);
-  const leaf = hsl(leafHue, rng.range(0.5, 0.7), rng.range(0.25, 0.34));
+  const leaf = hsl(leafHue, rng.range(0.55, 0.75), rng.range(0.2, 0.28));
   return {
     body,
     bodyAlt,
