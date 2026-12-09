@@ -1,0 +1,391 @@
+// One shader for the whole plant. Colours and patterns are procedural, driven by a
+// per-organ row in the look table, so a merged mesh draws in one call and
+// patterns stay crisp at any zoom.
+import * as THREE from 'three';
+import { LOOK_ROW_TEXELS } from '../geom/look';
+
+export const LOOK_ROWS = 1024;
+
+export interface PlantUniforms {
+  uLook: { value: THREE.DataTexture };
+  uWindTime: { value: number };
+  uWindAmp: { value: number };
+  uPlantTime: { value: number };
+  uSelRow: { value: number };
+  uPulse: { value: number };
+  /** view-space direction toward the back light and its colour, for leaf translucency and rim */
+  uBackDir: { value: THREE.Vector3 };
+  uBackCol: { value: THREE.Color };
+  uKeyDir: { value: THREE.Vector3 };
+  uKeyCol: { value: THREE.Color };
+  uRimCol: { value: THREE.Color };
+}
+
+export class LookTable {
+  readonly data = new Float32Array(LOOK_ROW_TEXELS * LOOK_ROWS * 4);
+  readonly texture: THREE.DataTexture;
+  constructor() {
+    this.texture = new THREE.DataTexture(this.data, LOOK_ROW_TEXELS, LOOK_ROWS, THREE.RGBAFormat, THREE.FloatType);
+    this.texture.minFilter = THREE.NearestFilter;
+    this.texture.magFilter = THREE.NearestFilter;
+    this.texture.generateMipmaps = false;
+    this.texture.colorSpace = THREE.NoColorSpace;
+    this.texture.needsUpdate = true;
+  }
+  setRow(row: number, floats: Float32Array): void {
+    if (row < 0 || row >= LOOK_ROWS) return;
+    this.data.set(floats, row * LOOK_ROW_TEXELS * 4);
+    this.texture.needsUpdate = true;
+  }
+  /** Change only the senescence value of a row. */
+  setSenescence(row: number, s: number): void {
+    const k = row * LOOK_ROW_TEXELS * 4 + 20;
+    if (this.data[k] !== s) {
+      this.data[k] = s;
+      this.texture.needsUpdate = true;
+    }
+  }
+}
+
+const VERT_PARS = /* glsl */ `
+attribute vec3 aLocal;
+attribute vec4 aMeta;
+attribute vec3 aSwayPos;
+uniform float uWindTime;
+uniform float uWindAmp;
+varying vec3 vLocal;
+varying vec4 vMeta;
+varying vec2 vPUv;
+vec3 windField(vec3 p, float t) {
+  float g = sin(t * 0.83 + p.x * 1.3 + p.z * 0.7) * 0.6 + sin(t * 1.71 + p.x * 2.1 - p.y * 1.1) * 0.3 + sin(t * 3.07 + p.y * 3.0 + p.z * 2.0) * 0.1;
+  float h = sin(t * 1.19 + p.z * 1.9 + p.y * 0.8) * 0.5 + sin(t * 2.33 - p.x * 1.5) * 0.3;
+  return vec3(g, 0.1 * sin(t * 2.1 + p.x * 2.0), h * 0.6);
+}
+`;
+const VERT_BEGIN = /* glsl */ `
+{
+  vec3 wf = windField(aSwayPos, uWindTime) * uWindAmp;
+  vec3 rel = transformed - aSwayPos;
+  vec3 ax = vec3(wf.z, 0.0, -wf.x);
+  transformed += wf * aMeta.z + cross(ax, rel) * aMeta.w;
+}
+`;
+
+const FRAG_PARS = /* glsl */ `
+uniform highp sampler2D uLook;
+uniform float uPlantTime;
+uniform float uSelRow;
+uniform float uPulse;
+uniform vec3 uBackDir;
+uniform vec3 uBackCol;
+uniform vec3 uKeyDir;
+uniform vec3 uKeyCol;
+uniform vec3 uRimCol;
+varying vec3 vLocal;
+varying vec4 vMeta;
+varying vec2 vPUv;
+
+float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK;
+vec2 gNear;
+
+float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+vec2 h22(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
+float aastep(float e, float x) { float w = fwidth(x) * 0.75 + 1e-6; return smoothstep(e - w, e + w, x); }
+float pnoise(vec2 p, float per) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float x0 = mod(i.x, per), x1 = mod(i.x + 1.0, per);
+  return mix(mix(h12(vec2(x0, i.y)), h12(vec2(x1, i.y)), f.x), mix(h12(vec2(x0, i.y + 1.0)), h12(vec2(x1, i.y + 1.0)), f.x), f.y);
+}
+float pfbm(vec2 p, float per) { return 0.55 * pnoise(p, per) + 0.3 * pnoise(p * 2.0 + 7.3, per * 2.0) + 0.15 * pnoise(p * 4.0 + 3.1, per * 4.0); }
+// x: F1, y: F2, zw: random of the nearest cell. gNear = vector to the nearest point.
+vec4 worley(vec2 p, float per) {
+  vec2 ip = floor(p), fp = fract(p);
+  float f1 = 9.0, f2 = 9.0; vec2 rn = vec2(0.0);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 o = vec2(float(x), float(y));
+    vec2 c = ip + o; c.x = mod(c.x, per);
+    vec2 r = h22(c);
+    vec2 d = o + 0.12 + r * 0.76 - fp;
+    float dd = dot(d, d);
+    if (dd < f1) { f2 = f1; f1 = dd; rn = r; gNear = d; } else if (dd < f2) { f2 = dd; }
+  }
+  return vec4(sqrt(f1), sqrt(f2), rn);
+}
+
+float patternMask(float kind, vec2 uvw, float cells, float aspect, float seed, float density) {
+  if (kind < 0.5) return 0.0;
+  vec2 p = vec2(uvw.x * cells, uvw.y * cells / aspect + floor(seed) * 3.0);
+  float per = cells;
+  if (kind < 1.5) { // speckled: flecks elongated along the axis, two sizes
+    vec2 q = vec2(p.x * 2.0, p.y * 1.05);
+    vec4 w = worley(q, per * 2.0);
+    float m = (1.0 - aastep(0.14 + 0.28 * w.z, w.x)) * step(w.w, density + 0.3);
+    vec4 w2 = worley(vec2(q.x * 2.0, q.y * 2.0 + 11.0), per * 4.0);
+    float m2 = (1.0 - aastep(0.1 + 0.2 * w2.z, w2.x)) * step(w2.w, density * 0.9);
+    return max(m, m2);
+  }
+  if (kind < 2.5) { // blotched
+    float n = pfbm(p * vec2(1.0, 0.8), per);
+    float m = aastep(mix(0.6, 0.42, density), n);
+    vec4 w = worley(vec2(p.x * 4.0, p.y * 3.0), per * 4.0);
+    float dots = (1.0 - aastep(0.2 * w.z + 0.08, w.x)) * smoothstep(mix(0.6, 0.42, density) - 0.14, mix(0.6, 0.42, density), n);
+    return max(m, dots);
+  }
+  if (kind < 3.5) { // leopard rosettes
+    vec4 w = worley(p * vec2(1.0, 0.9), per);
+    float r0 = 0.25 + 0.13 * w.z;
+    float ring = aastep(r0 - 0.11, w.x) * (1.0 - aastep(r0 + 0.07, w.x));
+    float ang = atan(gNear.y, gNear.x);
+    float gap = aastep(-0.6, sin(ang * 3.0 + w.w * 6.2832));
+    float centre = (1.0 - aastep(r0 - 0.11, w.x)) * 0.32;
+    return (ring * gap + centre) * step(w.w, density + 0.45);
+  }
+  if (kind < 4.5) { // striped along the axis
+    float n = cells * 2.0;
+    float x = uvw.x * n + 0.3 * (pnoise(vec2(p.x, p.y * 0.4), per) - 0.5);
+    float id = mod(floor(x), n);
+    float tri = abs(fract(x) - 0.5) * 2.0;
+    float wd = (0.25 + 0.5 * h12(vec2(id, seed))) * (0.45 + 0.8 * density);
+    float broken = smoothstep(0.2, 0.45, pnoise(vec2(id * 3.0, p.y * 0.3 + id), n * 3.0));
+    return (1.0 - aastep(wd, tri)) * broken;
+  }
+  if (kind < 5.5) { // tiger bands round the body
+    float y = p.y * 0.75 + 1.2 * pnoise(p * vec2(1.0, 0.5), per);
+    float id = floor(y);
+    float tri = abs(fract(y) - 0.5) * 2.0;
+    float wd = (0.2 + 0.5 * h12(vec2(id, seed + 3.0))) * (0.5 + density) * (0.35 + 1.0 * pnoise(vec2(p.x, id * 3.7), per));
+    return 1.0 - aastep(wd, tri);
+  }
+  if (kind < 6.5) { // veined net
+    vec4 w = worley(p * vec2(1.0, 0.55), per);
+    float net = 1.0 - aastep(0.05 + 0.06 * density, w.y - w.x);
+    float lx = abs(fract(uvw.x * cells * 3.0 + 0.2 * pnoise(vec2(p.x * 3.0, p.y), per * 3.0)) - 0.5) * 2.0;
+    return max(net, (1.0 - aastep(0.1, lx)) * 0.6);
+  }
+  if (kind < 7.5) { // flushed
+    return smoothstep(0.2, 0.95, uvw.y + 0.4 * (pfbm(p * vec2(1.0, 0.6), per) - 0.5) + (density - 0.5) * 0.5);
+  }
+  // dipped
+  float edge = mix(0.78, 0.42, density) + 0.05 * (pnoise(vec2(p.x * 2.0, seed), per * 2.0) - 0.5);
+  return aastep(edge, uvw.y);
+}
+
+vec3 bumpNormal(vec3 N, vec3 vpos, float h) {
+  vec3 dpx = dFdx(vpos), dpy = dFdy(vpos);
+  float dhx = dFdx(h), dhy = dFdy(h);
+  vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+  float det = dot(dpx, r1);
+  vec3 g = sign(det) * (dhx * r1 + dhy * r2);
+  return normalize(abs(det) * N - g);
+}
+
+vec4 lookTexel(int k, int row) { return texelFetch(uLook, ivec2(k, row), 0); }
+
+void plantSurface() {
+  int row = int(vMeta.x + 0.5);
+  float part = floor(vMeta.y + 0.5);
+  vec4 t0 = lookTexel(0, row), t1 = lookTexel(1, row), t5 = lookTexel(5, row);
+  float sen = t5.x;
+  vec3 brown = vec3(0.105, 0.05, 0.018);
+  vec3 straw = vec3(0.42, 0.3, 0.1);
+  gBump = 0.0; gTrans = 0.0; gRimK = 1.0;
+  float micro = h12(floor(vPUv * vec2(900.0, 900.0)));
+  if (part < 0.5) { // stem
+    vec4 t7 = lookTexel(7, row);
+    float age = uPlantTime - vLocal.x;
+    float wood = smoothstep(t7.x, t7.x + t7.y, age);
+    float streak = pnoise(vec2(vPUv.x * 10.0, vPUv.y * 90.0), 10.0);
+    float fine = pnoise(vec2(vPUv.x * 24.0, vPUv.y * 400.0), 24.0);
+    vec3 g = t0.rgb * (0.85 + 0.3 * streak);
+    vec3 w = t1.rgb * (0.6 + 0.5 * streak + 0.3 * fine);
+    gAlbedo = mix(g, w, wood);
+    gAlbedo = mix(gAlbedo, brown, sen);
+    gRough = mix(0.5, 0.92, wood);
+    gBump = wood * 0.0004 * (streak + 0.5 * fine);
+    gRimK = 0.5;
+  } else if (part < 1.5) { // tendril
+    gAlbedo = t0.rgb * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
+    gAlbedo = mix(gAlbedo, brown, smoothstep(0.1, 0.9, sen));
+    gRough = 0.45;
+  } else if (part < 2.5) { // leaf blade
+    vec4 t2 = lookTexel(2, row);
+    float s = vPUv.x * 2.0 - 1.0, as = abs(s), t = vPUv.y;
+    float seed = lookTexel(3, row).a;
+    float n1 = pfbm(vec2(vPUv.x * 3.0, t * 14.0 + seed), 64.0);
+    vec3 c = gl_FrontFacing ? t0.rgb : t1.rgb;
+    c *= 0.86 + 0.28 * n1;
+    float mr = 1.0 - smoothstep(0.02, 0.05 + 0.03 * (1.0 - t), as);
+    float lv = 0.0;
+    lv = max(lv, 1.0 - aastep(0.014, abs(as - 0.33)));
+    lv = max(lv, 1.0 - aastep(0.012, abs(as - 0.6)));
+    lv = max(lv, 1.0 - aastep(0.01, abs(as - 0.83)));
+    float pv = abs(fract(t * 34.0 - as * 6.0) - 0.5) * 2.0;
+    float pin = (1.0 - aastep(0.08, pv)) * smoothstep(0.03, 0.15, as);
+    c = mix(c, t2.rgb, mr * 0.9);
+    c = mix(c, mix(c, t2.rgb, 0.55), max(lv * 0.55, pin * 0.22));
+    float sl = clamp(sen * 1.9 - (1.0 - t) * 0.55 - (1.0 - as) * 0.25 + 0.35 * (n1 - 0.5), 0.0, 1.0);
+    c = mix(c, straw, smoothstep(0.0, 0.5, sl));
+    c = mix(c, brown * (0.8 + 0.6 * n1), smoothstep(0.35, 1.0, sl));
+    gAlbedo = c;
+    gRough = mix(mix(0.62, 0.36, t5.y), 0.9, sl);
+    gBump = (gl_FrontFacing ? -1.0 : 1.0) * 0.0005 * mr + 0.00012 * max(lv, pin * 0.6);
+    gTrans = (1.0 - 0.8 * sl) * (1.0 - 0.6 * mr);
+  } else if (part > 9.5) { // flower spike
+    vec4 t2 = lookTexel(2, row);
+    float k = vLocal.x;
+    gAlbedo = k < 0.5 ? t1.rgb : (k < 1.5 ? t0.rgb : t2.rgb);
+    gAlbedo *= 0.9 + 0.2 * micro;
+    gAlbedo = mix(gAlbedo, brown, sen);
+    gRough = 0.55;
+    gTrans = k > 0.5 && k < 1.5 ? 0.5 : 0.0;
+  } else { // pitcher parts
+    vec4 t2 = lookTexel(2, row), t3 = lookTexel(3, row), t4 = lookTexel(4, row), t6 = lookTexel(6, row), t7 = lookTexel(7, row);
+    float kind = t0.a, cells = t1.a, seed = t3.a, contrast = t4.a, aspect = t5.w, density = t7.x;
+    vec2 uvw = vLocal.xy;
+    float a = uvw.y;
+    float gloss = t5.y;
+    vec3 c;
+    if (part < 3.5) { // body
+      float m = patternMask(kind, uvw, cells, aspect, seed, density);
+      c = mix(t0.rgb, t1.rgb, m * contrast);
+      c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (pnoise(vec2(uvw.x * cells, a * 4.0), cells) - 0.5)));
+      c *= 0.93 + 0.14 * pnoise(vec2(uvw.x * cells * 6.0, a * 40.0), cells * 6.0);
+      gRough = mix(0.55, 0.2, gloss);
+      gBump = 0.00008 * pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0);
+    } else if (part < 4.5) { // interior
+      float depth = vLocal.z;
+      float m = patternMask(kind, uvw, cells, aspect, seed + 5.0, density);
+      c = mix(t3.rgb, t1.rgb, m * contrast * 0.55 * (1.0 - depth));
+      float waxy = smoothstep(0.55, 0.35, depth);
+      c *= mix(0.03, 0.62, pow(1.0 - depth, 1.6)) * (0.75 + 0.25 * waxy);
+      gRough = mix(0.25, 0.7, waxy);
+      gRimK = 0.0;
+    } else if (part < 5.5) { // peristome
+      float ribs = t6.a;
+      float ph = vPUv.x * ribs;
+      float ribFade = 1.0 - smoothstep(0.2, 0.55, fwidth(ph));
+      float ribH = mix(0.5, 0.5 + 0.5 * cos(ph * 6.2832), ribFade);
+      float half_ = max(1.0, floor(ribs * 0.25));
+      float sm = aastep(0.5, pnoise(vec2(vPUv.x * half_ * 2.0, seed * 1.7), half_ * 2.0) * 0.8 + 0.2 * h12(vec2(mod(floor(ph), ribs), seed)));
+      c = mix(t2.rgb, t4.rgb, sm * t2.a);
+      float across = vPUv.y;
+      c *= 0.72 + 0.28 * ribH;
+      c *= 0.85 + 0.15 * sin(across * 6.2832);
+      gRough = 0.16;
+      gBump = 0.0005 * ribH * ribFade;
+    } else if (part < 6.5) { // lid top
+      float m = patternMask(kind, uvw, cells, aspect, seed + 9.0, density);
+      c = mix(t6.rgb, t1.rgb, m * contrast * 0.7);
+      gRough = mix(0.55, 0.25, gloss);
+    } else if (part < 7.5) { // lid underside
+      float m = patternMask(kind == 0.0 ? 0.0 : 1.0, uvw, cells, aspect, seed + 13.0, density);
+      c = mix(mix(t6.rgb, t3.rgb, 0.6), t1.rgb, m * contrast * 0.6);
+      float keel = 1.0 - smoothstep(0.0, 0.06, abs(vPUv.x - 0.5));
+      c *= 1.0 - 0.25 * keel;
+      gRough = 0.5;
+    } else if (part < 8.5) { // wings and fringe
+      c = mix(t0.rgb, t1.rgb, 0.3 * contrast);
+      gRough = 0.5;
+      gTrans = 0.35;
+    } else { // fluid
+      c = t3.rgb * 0.06 + vec3(0.012, 0.016, 0.006);
+      gRough = 0.03;
+      gRimK = 0.0;
+    }
+    float sl = clamp(sen * 2.3 - (1.0 - min(a, 1.0)) * 1.3, 0.0, 1.0);
+    float bn = pnoise(vec2(uvw.x * cells * 2.0, a * 9.0), cells * 2.0);
+    c = mix(c, straw * 0.8, smoothstep(0.0, 0.45, sl + 0.2 * (bn - 0.5)));
+    c = mix(c, brown * (0.7 + 0.7 * bn), smoothstep(0.3, 0.95, sl + 0.25 * (bn - 0.5)));
+    gRough = mix(gRough, 0.9, sl);
+    gAlbedo = c;
+  }
+}
+`;
+
+const FRAG_COLOR = /* glsl */ `
+plantSurface();
+diffuseColor.rgb = gAlbedo;
+`;
+const FRAG_ROUGH = /* glsl */ `
+float roughnessFactor = gRough;
+`;
+const FRAG_NORMAL = /* glsl */ `
+if (gBump != 0.0) normal = bumpNormal(normal, -vViewPosition, gBump);
+`;
+const FRAG_LIGHTS_END = /* glsl */ `
+{
+  vec3 V = normalize(vViewPosition);
+  float ndv = clamp(dot(normal, V), 0.0, 1.0);
+  float fres = pow(1.0 - ndv, 3.0);
+  // light passing through thin tissue, from the back light and the key light
+  if (gTrans > 0.0) {
+    float tb = clamp(-dot(normal, uBackDir), 0.0, 1.0);
+    float tk = clamp(-dot(normal, uKeyDir), 0.0, 1.0);
+    vec3 tint = pow(gAlbedo, vec3(0.75)) * vec3(1.05, 1.1, 0.55);
+    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * 0.55 + uKeyCol * tk * 0.3);
+  }
+  // rim light
+  float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);
+  reflectedLight.directSpecular += uRimCol * fres * gRimK * (0.25 + 0.75 * facing) * (1.0 - 0.6 * gRough);
+  if (abs(vMeta.x - uSelRow) < 0.5) {
+    totalEmissiveRadiance += vec3(1.0, 0.82, 0.45) * (0.05 + fres * 0.9) * (0.65 + 0.35 * sin(uPulse));
+  }
+}
+`;
+
+export function createPlantUniforms(look: LookTable): PlantUniforms {
+  return {
+    uLook: { value: look.texture },
+    uWindTime: { value: 0 },
+    uWindAmp: { value: 0.004 },
+    uPlantTime: { value: 0 },
+    uSelRow: { value: -10 },
+    uPulse: { value: 0 },
+    uBackDir: { value: new THREE.Vector3(0, 0.3, -1).normalize() },
+    uBackCol: { value: new THREE.Color(1, 1, 1) },
+    uKeyDir: { value: new THREE.Vector3(0.3, 0.6, 0.7).normalize() },
+    uKeyCol: { value: new THREE.Color(1, 1, 1) },
+    uRimCol: { value: new THREE.Color(0.5, 0.55, 0.6) },
+  };
+}
+
+function patchVertex(shader: { vertexShader: string }): void {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\n' + VERT_PARS)
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + VERT_BEGIN + '\nvLocal = aLocal; vMeta = aMeta; vPUv = uv;');
+}
+
+export interface PlantMaterials {
+  solid: THREE.MeshStandardMaterial;
+  sheet: THREE.MeshStandardMaterial;
+  depth: THREE.MeshDepthMaterial;
+  uniforms: PlantUniforms;
+}
+
+export function createPlantMaterials(look: LookTable): PlantMaterials {
+  const uniforms = createPlantUniforms(look);
+  const make = (side: THREE.Side): THREE.MeshStandardMaterial => {
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0, side });
+    m.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, uniforms);
+      patchVertex(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
+        .replace('#include <color_fragment>', '#include <color_fragment>\n' + FRAG_COLOR)
+        .replace('#include <roughnessmap_fragment>', FRAG_ROUGH)
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + FRAG_NORMAL)
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FRAG_LIGHTS_END);
+    };
+    m.customProgramCacheKey = () => 'plant-' + side;
+    return m;
+  };
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  depth.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\n' + VERT_PARS)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + VERT_BEGIN + '\nvLocal = aLocal; vMeta = aMeta; vPUv = vec2(0.0);');
+  };
+  depth.customProgramCacheKey = () => 'plant-depth';
+  return { solid: make(THREE.FrontSide), sheet: make(THREE.DoubleSide), depth, uniforms };
+}

@@ -1,0 +1,467 @@
+// Pitcher: a hollow vessel swept along a bent axis, with an oblique mouth,
+// peristome, hinged lid, optional wings, interior and fluid. Pure maths.
+import { type Frame, type Vec3, add, addScaled, clamp, clamp01, cross, dot, framePoint, mix, norm, scale, smoothstep, sub } from '../core/vec';
+import { hash2 } from '../core/rng';
+import { MeshBuilder, Part } from './mesh';
+
+export type PitcherFamily = 'squat' | 'tubular' | 'funnel' | 'trumpet' | 'goblet' | 'waisted';
+export type LidShape = 'ovate' | 'round' | 'narrow' | 'heart';
+export const PITCHER_FAMILIES: readonly PitcherFamily[] = ['squat', 'tubular', 'funnel', 'trumpet', 'goblet', 'waisted'];
+export const LID_SHAPES: readonly LidShape[] = ['ovate', 'round', 'narrow', 'heart'];
+
+export const PROFILE_KNOTS = 9;
+
+/** Everything that fixes a pitcher's final form. Decided once, at birth. Lengths in metres unless noted. */
+export interface PitcherShape {
+  family: PitcherFamily;
+  /** axis length from the tendril join to the centre of the mouth */
+  height: number;
+  /** radius / height at PROFILE_KNOTS stations along the axis */
+  profile: number[];
+  /** angle (rad) between the incoming tendril and the upright body axis */
+  bendAngle: number;
+  /** +1 tendril joins at the front (lower pitchers), -1 at the back (upper pitchers) */
+  hip: 1 | -1;
+  /** slope of the mouth plane, rad (0 = level) */
+  mouthTilt: number;
+  /** extra rise of the neck at the back, / height */
+  neck: number;
+  /** peristome width / height */
+  periWidth: number;
+  /** how much the peristome widens toward the back (0..1.5) */
+  periWiden: number;
+  /** droop of the outer edge, rad */
+  periFlare: number;
+  ribs: number;
+  lid: LidShape;
+  /** lid length relative to the mouth length */
+  lidLen: number;
+  /** lid half-width relative to the mouth half-width */
+  lidWid: number;
+  lidDome: number;
+  /** final elevation of the open lid above horizontal, rad */
+  lidRise: number;
+  /** spur length / height */
+  spur: number;
+  /** wing width / height (0 = no wings) */
+  wings: number;
+  /** fringe filament length relative to wing width */
+  fringe: number;
+  /** wall thickness / height */
+  wall: number;
+  /** fluid level along the axis, 0..1 */
+  fluid: number;
+  /** radius of the tendril where it joins, metres */
+  baseRadius: number;
+  /** per-pitcher integer for small deterministic irregularities */
+  quirk: number;
+}
+
+export interface PitcherPose {
+  /** 0 = tiny bud, 1 = full size */
+  grow: number;
+  /** 0 = lid sealed over the mouth, 1 = fully raised */
+  lidOpen: number;
+  /** 0 = fresh, 1 = fully withered */
+  wither: number;
+}
+
+export interface PitcherDetail {
+  radial: number;
+  rings: number;
+}
+
+export interface PitcherAnchors {
+  /** lid hinge, world */
+  hinge: Vec3;
+  /** centre of the mouth, world */
+  mouth: Vec3;
+  /** a point inside the body above the fluid, world (prey target) */
+  throat: Vec3;
+}
+
+/** Base profiles (radius / height). Station 0 is replaced by the tendril radius. */
+export const FAMILY_PROFILES: Record<PitcherFamily, number[]> = {
+  squat: [0.02, 0.055, 0.2, 0.33, 0.385, 0.385, 0.35, 0.3, 0.275],
+  tubular: [0.02, 0.05, 0.11, 0.15, 0.158, 0.146, 0.138, 0.14, 0.148],
+  funnel: [0.015, 0.032, 0.058, 0.085, 0.11, 0.135, 0.16, 0.186, 0.212],
+  trumpet: [0.012, 0.024, 0.034, 0.044, 0.058, 0.082, 0.125, 0.19, 0.275],
+  goblet: [0.012, 0.028, 0.042, 0.07, 0.16, 0.235, 0.265, 0.268, 0.258],
+  waisted: [0.02, 0.055, 0.17, 0.215, 0.185, 0.142, 0.134, 0.158, 0.2],
+};
+
+/** Fraction of the axis taken by the bend at the base. */
+const BEND_FRACTION = 0.11;
+
+function profileAt(profile: readonly number[], a: number): number {
+  const n = profile.length - 1;
+  if (a >= 1) {
+    const slope = (profile[n]! - profile[n - 1]!) * n;
+    return profile[n]! + slope * (a - 1) * 0.35;
+  }
+  const x = clamp(a, 0, 1) * n;
+  const i = Math.min(n - 1, Math.floor(x));
+  const t = x - i;
+  const p0 = profile[Math.max(0, i - 1)]!, p1 = profile[i]!, p2 = profile[i + 1]!, p3 = profile[Math.min(n, i + 2)]!;
+  const t2 = t * t, t3 = t2 * t;
+  return Math.max(0.004, 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3));
+}
+
+/** Cheap smooth periodic noise for wither crumpling. */
+function wobble(u: number, v: number, seed: number): number {
+  const a = (seed % 97) * 0.13, b = (seed % 53) * 0.29;
+  return 0.5 * Math.sin(u * 6.2832 * 3 + a + v * 9) + 0.3 * Math.sin(u * 6.2832 * 7 + b - v * 17) + 0.2 * Math.sin(u * 6.2832 * 11 + v * 31 + a * 2);
+}
+
+/** Geometry helper shared by the mesh builder and by the engine (for collision and placement). */
+export class PitcherForm {
+  readonly H: number;
+  readonly vb = BEND_FRACTION;
+  readonly Rb: number;
+  readonly phi0: number;
+  readonly centre: Vec3;
+  readonly top: Vec3;
+  readonly profile: number[];
+  readonly tiltM: number;
+  readonly inflate: number;
+  readonly wither: number;
+  readonly seed: number;
+
+  constructor(readonly shape: PitcherShape, readonly pose: PitcherPose) {
+    const g = clamp01(pose.grow);
+    const e = g * g * (3 - 2 * g);
+    this.H = shape.height * mix(0.1, 1, e);
+    this.inflate = mix(0.42, 1, smoothstep(0.25, 1, g));
+    this.wither = clamp01(pose.wither);
+    this.seed = shape.quirk;
+    const beta = shape.bendAngle;
+    this.Rb = this.vb / beta; // in units of H
+    this.phi0 = Math.PI / 2 - beta;
+    // centre of the bend arc, so that the axis starts at the origin
+    this.centre = [0, this.Rb * Math.cos(this.phi0), shape.hip * this.Rb * Math.sin(this.phi0)];
+    this.profile = shape.profile.slice();
+    this.profile[0] = shape.baseRadius / shape.height; // matches the tendril exactly (both scale together)
+    this.tiltM = Math.tan(shape.mouthTilt) * this.profile[this.profile.length - 1]! * this.inflate;
+    this.top = this.axis(1);
+  }
+
+  /** Axis position (metres, pitcher-local) at arc fraction a. */
+  axis(a: number): Vec3 {
+    const { Rb, vb, phi0, centre, H } = this;
+    const hip = this.shape.hip;
+    if (a < vb) {
+      const phi = phi0 + (a / vb) * this.shape.bendAngle;
+      return [0, (centre[1] - Rb * Math.cos(phi)) * H, (centre[2] - hip * Rb * Math.sin(phi)) * H];
+    }
+    return [0, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb) * H];
+  }
+  tangent(a: number): Vec3 {
+    if (a < this.vb) {
+      const phi = this.phi0 + (a / this.vb) * this.shape.bendAngle;
+      return [0, Math.sin(phi), -this.shape.hip * Math.cos(phi)];
+    }
+    return [0, 1, 0];
+  }
+  /** Body radius (metres) at arc fraction a, including development and wither. */
+  radius(a: number, u = 0): number {
+    let r = profileAt(this.profile, a);
+    // keep the bend from folding into itself
+    if (a < this.vb * 1.2) r = Math.min(r, this.Rb * 0.9);
+    const base = this.profile[0]!;
+    const infl = mix(1, this.inflate, smoothstep(0.02, 0.3, a));
+    r = base + (r - base) * infl;
+    if (this.wither > 0) {
+      const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
+      r *= 1 - w * (0.3 + 0.18 * wobble(u, a, this.seed));
+    }
+    return Math.max(r, base * 0.999) * this.H;
+  }
+  /** Extra axis length (fraction) of the rim at angle theta: oblique mouth plus neck. */
+  rimOffset(theta: number): number {
+    const c = Math.cos(theta);
+    const back = (1 - c) * 0.5;
+    return -this.tiltM * c + this.shape.neck * Math.pow(back, 5);
+  }
+  /** Axis fraction of grid vertex at ring fraction v and angle theta. */
+  ringA(v: number, theta: number): number {
+    const v0 = 0.42;
+    const w = v > v0 ? Math.pow((v - v0) / (1 - v0), 2) : 0;
+    return v + this.rimOffset(theta) * w;
+  }
+  /** Surface point at angle theta (0 = front, +z), axis fraction a, radius offset inward by inset metres. */
+  surface(theta: number, a: number, inset = 0): Vec3 {
+    const c = this.axis(a), t = this.tangent(a);
+    const r = this.radius(a, theta / 6.2832) - inset;
+    const ct = Math.cos(theta), st = Math.sin(theta);
+    // front direction A = X x T, side = X
+    return [c[0] + r * st, c[1] + r * ct * -t[2], c[2] + r * ct * t[1]];
+  }
+  rim(theta: number, inset = 0): Vec3 {
+    return this.surface(theta, this.ringA(1, theta), inset);
+  }
+  /** Widest radius of the body, metres. */
+  maxRadius(): number {
+    let m = 0;
+    for (let i = 0; i <= 16; i++) m = Math.max(m, this.radius(i / 16));
+    return m;
+  }
+  periWidthAt(theta: number): number {
+    const s = this.shape;
+    const back = (1 - Math.cos(theta)) * 0.5;
+    const unroll = mix(0.3, 1, smoothstep(0.7, 1, this.pose.grow)) * mix(0.75, 1, clamp01(this.pose.lidOpen));
+    const neckTaper = 1 - 0.55 * Math.pow(back, 6);
+    return s.periWidth * this.H * (1 + s.periWiden * back) * neckTaper * unroll * (1 - 0.4 * this.wither);
+  }
+}
+
+function lidHalfWidth(shape: LidShape, t: number): number {
+  switch (shape) {
+    case 'ovate':
+      return Math.pow(Math.sin(Math.PI * Math.pow(t, 0.75)), 0.65);
+    case 'round':
+      return Math.pow(Math.max(0, 1 - (2 * t - 1) * (2 * t - 1)), 0.5);
+    case 'narrow':
+      return 0.5 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.85)), 0.8);
+    case 'heart':
+      return Math.pow(Math.sin(Math.PI * Math.pow(0.13 + 0.87 * t, 0.8)), 0.7);
+  }
+}
+
+/**
+ * Build one pitcher into the builder, placed by `frame` (origin = tendril end,
+ * y = up, z = front). Returns world-space anchors.
+ */
+export function buildPitcher(
+  b: MeshBuilder,
+  shape: PitcherShape,
+  pose: PitcherPose,
+  frame: Frame,
+  detail: PitcherDetail,
+  organRow: number,
+  sway: { weight: number; rigid: number },
+): PitcherAnchors {
+  const F = new PitcherForm(shape, pose);
+  const H = F.H;
+  const v0 = b.nv;
+  const nu = Math.max(8, detail.radial | 0);
+  const nvTotal = Math.max(8, detail.rings | 0);
+  const nb = Math.max(3, Math.round(nvTotal * 0.22));
+  const ns = nvTotal - nb;
+  const TAU = Math.PI * 2;
+  const thetaOf = (i: number) => -Math.PI + (i / nu) * TAU;
+  const vOf = (j: number) => (j <= nb ? (j / nb) * F.vb : F.vb + ((j - nb) / ns) * (1 - F.vb));
+  const wall = shape.wall * H;
+
+  // ---- body exterior
+  b.grid(nu, nvTotal, (i, j) => F.surface(thetaOf(i), F.ringA(vOf(j), thetaOf(i))), {
+    part: Part.body,
+    wrapU: true,
+    uv: (i, j) => [i / nu, vOf(j)],
+    local: (i, j) => [i / nu, F.ringA(vOf(j), thetaOf(i)), 0],
+  });
+
+  // ---- interior wall, from the rim down to the fluid, and the fluid surface
+  const fluidA = clamp(shape.fluid, F.vb + 0.08, 0.8);
+  const ni = Math.max(5, Math.round(nvTotal * 0.5));
+  const innerA = (j: number, th: number) => mix(fluidA, F.ringA(1, th), Math.pow(j / ni, 0.8));
+  b.grid(nu, ni, (i, j) => F.surface(thetaOf(i), innerA(j, thetaOf(i)), Math.min(wall, F.radius(innerA(j, thetaOf(i))) * 0.4)), {
+    part: Part.interior,
+    wrapU: true,
+    flip: true,
+    uv: (i, j) => [i / nu, innerA(j, 0)],
+    local: (i, j) => [i / nu, innerA(j, thetaOf(i)), (1 - j / ni)],
+  });
+  {
+    const c = F.axis(fluidA);
+    const centreIdx = b.vert(c, 0.5, 0.5, Part.fluid, [0.5, fluidA, 0]);
+    b.setNormal(centreIdx, [0, 1, 0]);
+    const first = b.nv;
+    for (let i = 0; i <= nu; i++) {
+      const p = F.surface(thetaOf(i), fluidA, Math.min(wall, F.radius(fluidA) * 0.4) * 0.98);
+      const k = b.vert([p[0], c[1], p[2]], 0.5 + 0.5 * Math.sin(thetaOf(i)), 0.5 + 0.5 * Math.cos(thetaOf(i)), Part.fluid, [i / nu, fluidA, 1]);
+      b.setNormal(k, [0, 1, 0]);
+    }
+    for (let i = 0; i < nu; i++) b.tri(centreIdx, first + i + 1, first + i);
+  }
+
+  // ---- peristome: a flattened closed tube following the rim
+  const rimP: Vec3[] = [], rimT: Vec3[] = [], rimO: Vec3[] = [], rimN: Vec3[] = [];
+  for (let i = 0; i <= nu; i++) rimP.push(F.rim(thetaOf(i)));
+  for (let i = 0; i <= nu; i++) {
+    const a = rimP[i === 0 ? nu - 1 : i - 1]!, c = rimP[i === nu ? 1 : i + 1]!;
+    const T = norm(sub(c, a));
+    const th = thetaOf(i);
+    const radial: Vec3 = [Math.sin(th), 0, Math.cos(th)];
+    const d = dot(radial, T);
+    const O = norm([radial[0] - T[0] * d, radial[1] - T[1] * d, radial[2] - T[2] * d]);
+    rimT.push(T);
+    rimO.push(O);
+    rimN.push(norm(cross(O, T)));
+  }
+  const K = nu >= 40 ? 10 : 8;
+  const periThick = (th: number) => Math.max(F.periWidthAt(th) * 0.3, wall * 1.6);
+  const periPoint = (i: number, psi: number): Vec3 => {
+    const th = thetaOf(i);
+    const w = F.periWidthAt(th);
+    const inner = Math.max(w * 0.3, wall * 1.25);
+    const ah = (w + inner) * 0.5; // horizontal semi-axis
+    const cx = (w - inner) * 0.5;
+    const t2 = periThick(th) * 0.5;
+    // ellipse, slightly flattened on top
+    const ex = cx + ah * Math.cos(psi);
+    const sy = Math.sin(psi);
+    const ey = t2 * (sy > 0 ? Math.pow(sy, 0.8) : -Math.pow(-sy, 0.9));
+    // flare: rotate about the rim tangent so the outer edge droops
+    const fl = shape.periFlare * smoothstep(0.75, 1, pose.grow);
+    const cf = Math.cos(fl), sf = Math.sin(fl);
+    const ox = ex * cf + ey * sf, oy = -ex * sf + ey * cf;
+    const P = rimP[i]!, O = rimO[i]!, N = rimN[i]!;
+    return [P[0] + O[0] * ox + N[0] * oy, P[1] + O[1] * ox + N[1] * oy, P[2] + O[2] * ox + N[2] * oy];
+  };
+  b.grid(nu, K, (i, j) => periPoint(i, (j / K) * TAU), {
+    part: Part.peristome,
+    wrapU: true,
+    uv: (i, j) => [i / nu, j / K],
+    local: (i, j) => [i / nu, 1, j / K],
+  });
+
+  // ---- lid
+  const iBack = 0; // theta = -pi is the back
+  const iFront = Math.round(nu / 2);
+  const backTop = add(rimP[iBack]!, scale(rimN[iBack]!, periThick(Math.PI) * 0.5));
+  const frontTop = add(rimP[iFront]!, scale(rimN[iFront]!, periThick(0) * 0.5));
+  const hinge = backTop;
+  const span = sub(frontTop, hinge);
+  const mouthLen = Math.hypot(span[1], span[2]);
+  const eClosed = Math.atan2(span[1], span[2]);
+  const open = clamp01(pose.lidOpen);
+  const eOpen = shape.lidRise - 0.7 * F.wither;
+  const elev = mix(eClosed, eOpen, open * open * (3 - 2 * open));
+  const fwd: Vec3 = [0, Math.sin(elev), Math.cos(elev)];
+  const up: Vec3 = [0, Math.cos(elev), -Math.sin(elev)];
+  const mouthHalf = F.radius(1) + F.periWidthAt(Math.PI / 2) * 0.5;
+  const L = mouthLen * shape.lidLen * (shape.lid === 'round' ? 0.92 : 1) * (1 - 0.15 * F.wither);
+  const W = mouthHalf * shape.lidWid * (shape.lid === 'round' ? 1.05 : 1) * (1 - 0.3 * F.wither);
+  const nls = Math.max(6, Math.round(nu / 4)) * 2, nlt = Math.max(8, Math.round(nu / 2.5));
+  const th0 = Math.max(0.0006, L * 0.022);
+  const dome = shape.lidDome * L * (1 + 0.8 * F.wither);
+  const lidPoint = (i: number, j: number, side: 1 | -1): Vec3 => {
+    const s = -1 + (2 * i) / nls;
+    const t = mix(0.02, 0.985, j / nlt);
+    const hw = W * lidHalfWidth(shape.lid, t);
+    const x = s * hw;
+    let z = t * L;
+    if (shape.lid === 'heart') z -= L * 0.2 * s * s * Math.pow(1 - t, 3);
+    let y = dome * Math.pow(4 * t * (1 - t), 0.7) * (1 - 0.85 * s * s);
+    const thick = th0 * Math.sqrt(Math.max(0, 1 - s * s * s * s)) * Math.min(1, 0.15 + t * 6) * Math.min(1, (1 - t) * 8 + 0.1);
+    y += side * thick * 0.5;
+    if (side < 0) {
+      // keel under the midline, strongest near the hinge
+      const k = Math.exp(-Math.pow((s * hw) / (0.07 * W + 1e-6), 2));
+      y -= th0 * 2.2 * k * Math.pow(1 - t, 1.5);
+    }
+    return [hinge[0] + x, hinge[1] + fwd[1] * z + up[1] * y, hinge[2] + fwd[2] * z + up[2] * y];
+  };
+  const circ = TAU * F.maxRadius() / mix(0.42, 1, 1); // matches body pattern scale
+  const lidLocal = (_i: number, _j: number, p: Vec3): Vec3 => [0.5 + (p[0] - hinge[0]) / circ, 1.2 + (p[2] - hinge[2]) / H, 0];
+  b.grid(nls, nlt, (i, j) => lidPoint(i, j, 1), { part: Part.lidTop, flip: true, uv: (i, j) => [i / nls, j / nlt], local: lidLocal });
+  b.grid(nls, nlt, (i, j) => lidPoint(i, j, -1), { part: Part.lidUnder, uv: (i, j) => [i / nls, j / nlt], local: lidLocal });
+
+  // ---- spur behind the hinge
+  if (shape.spur > 0) {
+    const dir = norm([0, 0.45, -1]);
+    const sl = shape.spur * H, sr = Math.max(0.0005, sl * 0.12);
+    const side: Vec3 = [1, 0, 0];
+    const other = norm(cross(dir, side));
+    const base = addScaled(hinge, dir, -sr * 0.5);
+    b.grid(6, 3, (i, j) => {
+      const t = j / 3, ang = (i / 6) * TAU;
+      const r = sr * (1 - t) * (1 - t * 0.3) + 0.00005;
+      const c = addScaled(base, dir, sl * t);
+      return [c[0] + r * (Math.cos(ang) * side[0] + Math.sin(ang) * other[0]), c[1] + r * (Math.cos(ang) * side[1] + Math.sin(ang) * other[1]), c[2] + r * (Math.cos(ang) * side[2] + Math.sin(ang) * other[2])];
+    }, { part: Part.lidTop, wrapU: true, flip: true, local: () => [0.5, 1.2, 0] });
+  }
+
+  // ---- wings with fringe, down the front
+  if (shape.wings > 0.002 && pose.grow > 0.3) {
+    const rows = Math.max(8, Math.round(nvTotal * 0.6));
+    const va = 0.17, vz = 0.93;
+    const wingGrow = smoothstep(0.3, 0.9, pose.grow) * (1 - 0.5 * F.wither);
+    for (const sgn of [-1, 1] as const) {
+      const th = sgn * 0.34;
+      const ridge: Vec3[] = [], edge: Vec3[] = [];
+      for (let j = 0; j <= rows; j++) {
+        const tv = j / rows;
+        const v = mix(va, vz, tv);
+        const a = F.ringA(v, th);
+        const base = F.surface(th, a, 0.0002);
+        const axisP = F.axis(a);
+        const out = norm(sub(base, axisP));
+        const ww = shape.wings * H * Math.pow(Math.sin(Math.PI * Math.pow(tv, 0.8)), 0.45) * wingGrow;
+        // lean the wing a little toward the front midline
+        const lean: Vec3 = norm([out[0] - sgn * 0.35, out[1], out[2] + 0.2]);
+        ridge.push(base);
+        edge.push(addScaled(base, lean, ww));
+      }
+      const across = 3;
+      const wingPt = (i: number, j: number): Vec3 => {
+        const p = ridge[j]!, q = edge[j]!, t = i / across;
+        return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+      };
+      const loc = (): Vec3 => [0.5 + sgn * 0.054, 0.5, 0];
+      b.grid(across, rows, wingPt, { part: Part.wing, flip: sgn > 0, local: loc });
+      b.grid(across, rows, wingPt, { part: Part.wing, flip: sgn < 0, local: loc });
+      // fringe filaments
+      if (shape.fringe > 0) {
+        const teeth = Math.round(rows * 1.5);
+        for (let m = 1; m < teeth; m++) {
+          const x = (m / teeth) * rows;
+          const j = Math.min(rows - 1, Math.floor(x)), f = x - j;
+          const p = mix3(edge[j]!, edge[j + 1]!, f), r = mix3(ridge[j]!, ridge[j + 1]!, f);
+          const dir = norm(sub(p, r));
+          const along = norm(sub(edge[j + 1]!, edge[j]!));
+          const wwLocal = Math.hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]);
+          const jit = ((hash2(shape.quirk, m * 7 + (sgn > 0 ? 1 : 0)) % 1000) / 1000 - 0.5) * 0.5;
+          const fl = wwLocal * shape.fringe * (0.8 + jit);
+          const hw = Math.max(0.00025, wwLocal * 0.045);
+          const tip = add(addScaled(p, dir, fl), scale(along, fl * (0.15 + jit * 0.5)));
+          const nrm = norm(cross(along, dir));
+          for (const side of [1, -1]) {
+            const a0 = b.vert(addScaled(p, along, -hw), 0, 0, Part.wing, loc());
+            const a1 = b.vert(addScaled(p, along, hw), 1, 0, Part.wing, loc());
+            const a2 = b.vert(tip, 0.5, 1, Part.wing, loc());
+            const n = scale(nrm, side);
+            b.setNormal(a0, n);
+            b.setNormal(a1, n);
+            b.setNormal(a2, n);
+            if (side > 0) b.tri(a0, a1, a2);
+            else b.tri(a0, a2, a1);
+          }
+        }
+      }
+    }
+  }
+
+  // ---- place in the world, tag organ and sway
+  b.transform(v0, b.nv, frame);
+  b.setOrgan(v0, b.nv, organRow);
+  b.setSwayRigid(v0, b.nv, frame.o, sway.weight, sway.rigid);
+
+  return {
+    hinge: framePoint(frame, hinge),
+    mouth: framePoint(frame, F.axis(1)),
+    throat: framePoint(frame, F.axis(mix(fluidA, 1, 0.3))),
+  };
+}
+
+function mix3(a: Vec3, b: Vec3, t: number): Vec3 {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+/** Bounding capsule of the upright body, in the pitcher's local frame (metres). */
+export function pitcherCapsule(shape: PitcherShape): { a: Vec3; b: Vec3; r: number; top: number } {
+  const F = new PitcherForm(shape, { grow: 1, lidOpen: 1, wither: 0 });
+  const r = F.maxRadius();
+  const lo = F.axis(0.3), hi = F.axis(1);
+  return { a: [lo[0], lo[1], lo[2]], b: [hi[0], hi[1] - r * 0.3, hi[2]], r, top: hi[1] + (shape.neck + F.tiltM) * F.H };
+}
