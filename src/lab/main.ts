@@ -62,7 +62,7 @@ let row = 0;
 const rng = new Rng(seed);
 const pal = makePalette(rng);
 const traits = makePitcherTraits(rng);
-let extentX = 0.6, extentY = 0.25, centreY = 0.08;
+let extentX = 0.6, extentY = 0.25, centreY = 0.08, centreX = 0, centreZ = 0;
 
 function addPitcher(x: number, z: number, o: Parameters<typeof makePitcherShape>[2], pose: PitcherPose, label: string, yaw = 0, id = row): void {
   const r = new Rng(seed * 977 + id * 131 + 5);
@@ -116,6 +116,10 @@ if (set === 'families') {
   extentX = ext.x;
   extentY = ext.y;
   centreY = ext.cy;
+  centreX = ext.cx ?? 0;
+  centreZ = ext.cz ?? 0;
+  for (const e of ext.extras ?? []) scene.add(e);
+  if (ext.floorY !== undefined) floor.position.y = ext.floorY;
 }
 
 const solid = new THREE.Mesh(meshDataToGeometry(builder.finish()), mats.solid);
@@ -133,7 +137,7 @@ if (sheetBuilder.nv > 0) {
 
 // camera
 const cam = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, 0.02, 50);
-const target = new THREE.Vector3(0, centreY, 0);
+const target = new THREE.Vector3(centreX, centreY, centreZ);
 const halfH = Math.max(extentY * 0.5, (extentX / cam.aspect));
 const distance = (halfH * 1.12) / Math.tan((cam.fov * Math.PI) / 360);
 const dirs: Record<string, [number, number, number]> = {
@@ -149,11 +153,13 @@ cam.position.copy(target).addScaledVector(d, distance * (Number(q.get('zoom') ??
 cam.lookAt(target);
 key.shadow.camera.left = -extentX - 0.2;
 key.shadow.camera.right = extentX + 0.2;
-key.shadow.camera.top = 0.6;
-key.shadow.camera.bottom = -0.6;
+key.shadow.camera.top = 1.6;
+key.shadow.camera.bottom = -1.2;
+key.target.position.copy(target);
+scene.add(key.target);
 key.shadow.camera.near = 0.1;
 key.shadow.camera.far = 6;
-key.position.copy(new THREE.Vector3(0.5, 1.0, 0.9).normalize().multiplyScalar(2));
+key.position.copy(target).add(new THREE.Vector3(0.5, 1.0, 0.9).normalize().multiplyScalar(2.5));
 
 const labelRoot = document.getElementById('labels')!;
 const labelEls = labels.map((l) => {
@@ -168,9 +174,9 @@ const tmp = new THREE.Vector3();
 function frame(): void {
   const t = clock.getElapsedTime();
   mats.uniforms.uWindTime.value = t;
-  mats.uniforms.uPlantTime.value = Number(q.get('time') ?? 200);
+  mats.uniforms.uPlantTime.value = Number(q.get('t') ?? q.get('day') ?? 200);
   mats.uniforms.uBackDir.value.copy(back.position).normalize().transformDirection(cam.matrixWorldInverse);
-  mats.uniforms.uKeyDir.value.copy(key.position).normalize().transformDirection(cam.matrixWorldInverse);
+  mats.uniforms.uKeyDir.value.copy(key.position).sub(key.target.position).normalize().transformDirection(cam.matrixWorldInverse);
   mats.uniforms.uBackCol.value.copy(back.color).multiplyScalar(back.intensity);
   mats.uniforms.uKeyCol.value.copy(key.color).multiplyScalar(key.intensity);
   renderer.render(scene, cam);

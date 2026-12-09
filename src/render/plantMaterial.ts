@@ -194,8 +194,8 @@ void plantSurface() {
     vec4 t7 = lookTexel(7, row);
     float age = uPlantTime - vLocal.x;
     float wood = smoothstep(t7.x, t7.x + t7.y, age);
-    float streak = pnoise(vec2(vPUv.x * 10.0, vPUv.y * 90.0), 10.0);
-    float fine = pnoise(vec2(vPUv.x * 24.0, vPUv.y * 400.0), 24.0);
+    float streak = pnoise(vec2(vPUv.x * 10.0, vPUv.y * 60.0), 10.0);
+    float fine = pnoise(vec2(vPUv.x * 24.0, vPUv.y * 260.0), 24.0);
     vec3 g = t0.rgb * (0.85 + 0.3 * streak);
     vec3 w = t1.rgb * (0.6 + 0.5 * streak + 0.3 * fine);
     gAlbedo = mix(g, w, wood);
@@ -204,7 +204,7 @@ void plantSurface() {
     gBump = wood * 0.0004 * (streak + 0.5 * fine);
     gRimK = 0.5;
   } else if (part < 1.5) { // tendril
-    gAlbedo = t0.rgb * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
+    gAlbedo = lookTexel(4, row).rgb * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
     gAlbedo = mix(gAlbedo, brown, smoothstep(0.1, 0.9, sen));
     gRough = 0.45;
   } else if (part < 2.5) { // leaf blade

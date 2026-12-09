@@ -1,0 +1,619 @@
+// The growth engine. Plain data in, plain data out: no browser, no renderer.
+//
+// New growth is placed by scoring candidates against light, gravity, the
+// trellis, and collisions with the plant's own parts and the fixed solids.
+// Everything decided here is final: positions and shapes are stored once and
+// never revised, so geometry is persistent across further growth and reloads.
+import { Rng, subRng } from '../core/rng';
+import { type Frame, type Vec3, add, addScaled, bezier, clamp, clamp01, cross, dist, dot, framePoint, frameDir, mix, norm, perp, projectOff, rotateAxis, scale, smoothstep, sub } from '../core/vec';
+import { type LeafPlacement, type LeafShape, leafHalfWidth, leafMidrib } from '../geom/leaf';
+import type { LeafLook, RGB } from '../geom/look';
+import { type PitcherShape, PitcherForm } from '../geom/pitcher';
+import { drainCare, newCare, vigour } from './care';
+import { closestOnSeg, Colliders, pointSegDist } from './collide';
+import { makeGenome, pitcherName } from './genome';
+import { makePitcherLook, makePitcherShape } from './pitcherGen';
+import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
+import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
+import { type Capsule, WORLD, archY, restingSurface, solidPenetration, trellisBars } from './world';
+
+const FULL = { grow: 1, wither: 0 };
+const BARS: Capsule[] = trellisBars();
+const leafTag = (id: number): number => 100 + id;
+export const MAX_ROWS = 1000;
+
+export const DEFAULT_ENV: Env = { lightDir: norm([0.12, 0.9, 0.42]) };
+
+// ---------------------------------------------------------------- creation
+
+export function createPlant(seed: number, params: GrowthParams = DEFAULT_PARAMS): PlantState {
+  const genome = makeGenome(seed);
+  const rng = subRng(seed, 1, 1);
+  const st: PlantState = {
+    version: 1,
+    seed,
+    genome,
+    params: { ...params },
+    time: 0,
+    axes: [],
+    care: newCare(),
+    nextId: 1,
+    nextRow: 0,
+    nextBranchCheck: 30,
+    nextFlowerAt: rng.range(70, 95),
+    fedCount: 0,
+  };
+  const heading = norm([rng.range(-0.06, 0.06), 1, rng.range(-0.04, 0.08)]);
+  startAxis(st, 'main', [0, 0.003, 0], heading, genome.rosetteNodes, 0.2, new Colliders(), DEFAULT_ENV);
+  return st;
+}
+
+function takeRow(st: PlantState): number {
+  const r = st.nextRow;
+  st.nextRow = (st.nextRow + 1) % MAX_ROWS;
+  return r;
+}
+
+function startAxis(st: PlantState, kind: AxisKind, pos: Vec3, heading: Vec3, rosetteNodes: number, startSize: number, col: Colliders, env: Env): Axis {
+  const id = st.axes.length;
+  const rng = subRng(st.seed, id, 5);
+  const axis: Axis = {
+    id,
+    row: takeRow(st),
+    kind,
+    bornAt: st.time,
+    nodes: [],
+    heading,
+    ref: perp(heading),
+    phase0: rng.range(0, Math.PI * 2),
+    rosetteNodes,
+    ended: false,
+    flowers: [],
+    startSize,
+  };
+  st.axes.push(axis);
+  const node: StemNode = { pos, radius: stemRadius(axis, 0), bornAt: st.time, leaf: null };
+  node.leaf = makeLeaf(st, axis, 0, node, heading, col, env);
+  axis.nodes.push(node);
+  addLeafColliders(col, node.leaf);
+  return axis;
+}
+
+function sizeFactor(axis: Axis, k: number): number {
+  return mix(axis.startSize, 1, smoothstep(0, Math.max(3, axis.rosetteNodes * 0.9), k));
+}
+function climbFactor(axis: Axis, k: number): number {
+  return smoothstep(axis.rosetteNodes - 1, axis.rosetteNodes + 4, k);
+}
+function stemRadius(axis: Axis, k: number): number {
+  return mix(0.0015, 0.0044, sizeFactor(axis, k)) * mix(1, 0.9, climbFactor(axis, k));
+}
+
+// ---------------------------------------------------------------- colliders
+
+/** Rebuild the collision set from the saved state (stems, live leaves, pitchers, trellis). */
+export function buildColliders(st: PlantState): Colliders {
+  const col = new Colliders();
+  for (const b of BARS) col.caps.push(b);
+  for (const axis of st.axes) {
+    for (let k = 1; k < axis.nodes.length; k++) col.add(axis.nodes[k - 1]!.pos, axis.nodes[k]!.pos, axis.nodes[k]!.radius, axis.id);
+    for (const n of axis.nodes) if (n.leaf && n.leaf.shedAt > st.time) addLeafColliders(col, n.leaf);
+  }
+  return col;
+}
+
+function leafPlacement(l: LeafOrgan): LeafPlacement {
+  return { anchor: l.anchor, dir: l.dir, side: l.side, stemDir: l.stemDir };
+}
+
+function addLeafColliders(col: Colliders, leaf: LeafOrgan): void {
+  const m = leafMidrib(leaf.shape, leafPlacement(leaf), FULL, 8);
+  for (let j = 0; j < 8; j++) {
+    const hw = leafHalfWidth(leaf.shape, (j + 0.5) / 8, FULL);
+    col.add(m.p[j]!, m.p[j + 1]!, Math.max(0.003, hw * 0.4), leafTag(leaf.id));
+  }
+  const p = leaf.tendril?.pitcher;
+  if (p) addPitcherColliders(col, p, leafTag(leaf.id));
+}
+
+/** Spheres along the body axis, world space. */
+export function pitcherSpheres(shape: PitcherShape, frame: Frame): { c: Vec3; r: number }[] {
+  const F = new PitcherForm(shape, { grow: 1, lidOpen: 1, wither: 0 });
+  const out: { c: Vec3; r: number }[] = [];
+  for (const v of [0.14, 0.32, 0.5, 0.68, 0.86, 1.02]) out.push({ c: framePoint(frame, F.axis(v)), r: F.radius(Math.min(1, v)) + (v > 0.9 ? shape.periWidth * shape.height * 0.6 : 0) });
+  return out;
+}
+function addPitcherColliders(col: Colliders, p: PitcherOrgan, tag: number): void {
+  const s = pitcherSpheres(p.shape, p.frame);
+  for (let i = 0; i + 1 < s.length; i++) col.add(s[i]!.c, s[i + 1]!.c, Math.max(s[i]!.r, s[i + 1]!.r), tag);
+}
+
+function distToTrellis(p: Vec3): number {
+  let d = 1e9;
+  for (const b of BARS) d = Math.min(d, pointSegDist(p, b.a, b.b) - b.r);
+  return d;
+}
+
+// ---------------------------------------------------------------- stem
+
+/** Add the next node to an axis. Returns false if the axis has finished. */
+function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boolean {
+  const k = axis.nodes.length;
+  const prev = axis.nodes[k - 1]!;
+  const rng = subRng(st.seed, axis.id * 4096 + k, 11);
+  const g = st.genome, P = st.params;
+  const climb = climbFactor(axis, k);
+  const size = sizeFactor(axis, k);
+  const L = mix(g.rosetteInternode * (0.55 + 0.45 * size), g.vineInternode, climb) * P.internode * rng.range(0.88, 1.12);
+  const r = stemRadius(axis, k);
+  const heading = axis.heading;
+  const u = perp(heading), v = cross(heading, u);
+  const maxAng = mix(0.2, 0.55, climb);
+  const gap = r + WORLD.barR + 0.004;
+  let best: Vec3 = heading, bestScore = -1e9;
+  const N = 32;
+  for (let c = 0; c < N; c++) {
+    let dir = heading;
+    if (c > 0) {
+      const ang = maxAng * Math.sqrt(rng.next()), az = rng.range(0, Math.PI * 2);
+      const t = Math.tan(ang);
+      dir = norm([heading[0] + (u[0] * Math.cos(az) + v[0] * Math.sin(az)) * t, heading[1] + (u[1] * Math.cos(az) + v[1] * Math.sin(az)) * t, heading[2] + (u[2] * Math.cos(az) + v[2] * Math.sin(az)) * t]);
+    }
+    const e = addScaled(prev.pos, dir, L);
+    let s = rng.range(0, 0.04);
+    s += (1.25 - 0.35 * climb) * dir[1]; // grow up, against gravity
+    s += 0.5 * P.lightPull * dot(dir, env.lightDir); // lean to the light
+    s -= 1.6 * (1 - dot(dir, heading)); // do not kink
+    if (climb > 0) {
+      const d = distToTrellis(e);
+      s -= climb * 12 * Math.min(0.25, Math.abs(d - gap)); // lean on the support
+      if (e[2] < WORLD.trellisZ + WORLD.barR + r + 0.002) s -= 5; // stay in front of it
+    } else {
+      s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07); // a rosette stays over its pot
+    }
+    s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.trellisHalfW - 0.015));
+    s -= 6 * Math.max(0, e[2] - 0.12);
+    const pen = col.penetration(prev.pos, e, r, (tag) => tag === axis.id || tag >= 100, 0.002);
+    if (pen > 0) s -= 40 + 2000 * pen;
+    s -= 300 * solidPenetration(e, r + 0.002);
+    if (s > bestScore) {
+      bestScore = s;
+      best = dir;
+    }
+  }
+  const e = addScaled(prev.pos, best, L);
+  if (e[1] > archY(e[0]) + 0.02 || k >= 48) {
+    axis.ended = true;
+    return false;
+  }
+  const rate = Math.max(0.05, vigour(st.care) * P.growthRate);
+  const plast = (g.plastochron * mix(0.8, 1.12, climb) * rng.range(0.9, 1.1)) / rate;
+  const node: StemNode = { pos: e, radius: r, bornAt: prev.bornAt + plast, leaf: null };
+  axis.heading = best;
+  axis.ref = projectOff(axis.ref, best);
+  const saveTime = st.time;
+  node.leaf = makeLeaf(st, axis, k, node, best, col, env);
+  st.time = saveTime;
+  axis.nodes.push(node);
+  col.add(prev.pos, e, r, axis.id);
+  addLeafColliders(col, node.leaf);
+  return true;
+}
+
+// ---------------------------------------------------------------- leaf
+
+const jitter = (rng: Rng, c: RGB, a: number): RGB => [clamp(c[0] + rng.range(-a, a), 0, 1), clamp(c[1] + rng.range(-a, a), 0, 1), clamp(c[2] + rng.range(-a, a), 0, 1)];
+
+function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir: Vec3, col: Colliders, env: Env): LeafOrgan {
+  const id = st.nextId++;
+  const rng = subRng(st.seed, id, 21);
+  const g = st.genome, P = st.params;
+  const climb = climbFactor(axis, k);
+  const size = sizeFactor(axis, k);
+  const length = g.leafLength * size * P.leafSize * mix(0.82, 1.15, climb) * rng.range(0.9, 1.1);
+  const r0 = mix(0.0007, 0.0015, size);
+  const shape: LeafShape = {
+    length,
+    width: length * g.leafAspect * rng.range(0.92, 1.08),
+    petiole: g.leafPetiole,
+    widest: rng.range(0.42, 0.6),
+    droop: g.leafDroop * rng.range(0.8, 1.2),
+    twist: rng.range(-0.22, 0.22),
+    trough: rng.range(0.18, 0.36),
+    wave: g.leafWave * rng.range(0.6, 1.4),
+    waveFreq: rng.range(2, 4),
+    clasp: node.radius * 2.6,
+    tipRadius: r0,
+    phase: rng.range(0, 6.28),
+  };
+  const az0 = axis.phase0 + k * g.divergence;
+  const el0 = mix(0.42, 0.6, climb) + rng.range(-0.1, 0.1);
+  let best: LeafPlacement | null = null, bestScore = -1e9;
+  const tag = leafTag(id);
+  for (const daz of [0, 0.3, -0.3, 0.6, -0.6, 0.95, -0.95, 1.35, -1.35]) {
+    for (const del of [0, 0.2, -0.2]) {
+      const radial = norm(rotateAxis(axis.ref, stemDir, az0 + daz));
+      const el = el0 + del;
+      const dir = norm([radial[0] * Math.cos(el) + stemDir[0] * Math.sin(el), radial[1] * Math.cos(el) + stemDir[1] * Math.sin(el), radial[2] * Math.cos(el) + stemDir[2] * Math.sin(el)]);
+      const place: LeafPlacement = { anchor: addScaled(node.pos, radial, node.radius * 0.7), dir, side: norm(cross(stemDir, radial)), stemDir };
+      const m = leafMidrib(shape, place, FULL, 8);
+      let s = -1.2 * Math.abs(daz) - 0.8 * Math.abs(del) + 0.35 * P.lightPull * dot(dir, env.lightDir);
+      for (let j = 0; j < 8; j++) {
+        const a = m.p[j]!, b = m.p[j + 1]!;
+        const hw = leafHalfWidth(shape, (j + 0.5) / 8, FULL);
+        const hard = col.penetration(a, b, 0.004, (t) => t >= 100 || (t === axis.id && j < 2), 0.001);
+        if (hard > 0) s -= 30 + 800 * hard;
+        s -= 60 * col.crowding(a, b, Math.max(0.003, hw * 0.4), (t) => t < 100 || t === tag, 0);
+        s -= 400 * solidPenetration(b, 0.006);
+      }
+      if (s > bestScore) {
+        bestScore = s;
+        best = place;
+      }
+    }
+  }
+  const place = best!;
+  const look: LeafLook = {
+    top: jitter(rng, g.palette.leaf, 0.025),
+    under: jitter(rng, g.palette.leafUnder, 0.025),
+    midrib: g.palette.midrib,
+    gloss: rng.range(0.4, 0.8),
+    seed: rng.int(997),
+  };
+  const growDays = rng.range(5.5, 7.5);
+  const dieAt = node.bornAt + g.leafLife * rng.range(0.9, 1.15) * mix(0.6, 1, size) * mix(1.7, 1, climb);
+  const leaf: LeafOrgan = {
+    id,
+    row: takeRow(st),
+    bornAt: node.bornAt,
+    growDays,
+    dieAt,
+    shedAt: dieAt + LEAF_SENESCE_DAYS + rng.range(2, 5),
+    anchor: place.anchor,
+    dir: place.dir,
+    side: place.side,
+    stemDir,
+    shape,
+    look,
+    tendril: null,
+  };
+  leaf.tendril = makeTendril(st, axis, k, leaf, col, rng, climb, size);
+  const p = leaf.tendril?.pitcher;
+  if (p && leaf.shedAt < p.dieAt + PITCHER_SENESCE_DAYS + 2) leaf.shedAt = p.dieAt + PITCHER_SENESCE_DAYS + 2;
+  if (p && leaf.dieAt < p.dieAt - 2) leaf.dieAt = Math.min(leaf.shedAt - LEAF_SENESCE_DAYS - 1, p.dieAt + 1);
+  return leaf;
+}
+
+// ---------------------------------------------------------------- tendril + pitcher
+
+function yawFrame(o: Vec3, f: Vec3): Frame {
+  return { o, x: [f[2], 0, -f[0]], y: [0, 1, 0], z: [f[0], 0, f[2]] };
+}
+
+function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col: Colliders, rng: Rng, climb: number, size: number): TendrilOrgan {
+  const g = st.genome, P = st.params;
+  const m = leafMidrib(leaf.shape, leafPlacement(leaf), FULL);
+  const T = m.p[m.p.length - 1]!, dT = m.d[m.d.length - 1]!;
+  const upper = climb > 0.6;
+  const Lt = leaf.shape.length * g.tendrilFactor * mix(0.8, 1.3, climb) * rng.range(0.85, 1.15);
+  const r0 = leaf.shape.tipRadius, r1 = r0 * 1.3;
+  const H0 = mix(g.lowerPitcher, g.upperPitcher, climb) * Math.pow(size, 0.85) * P.pitcherSize * (0.82 + 0.22 * st.care.food) * rng.range(0.88, 1.12);
+  const pid = st.nextId++;
+  const root = axis.nodes.length ? axis.nodes[0]!.pos : leaf.anchor;
+  const outward = norm([T[0] - root[0] + 1e-4, 0, T[2] - root[2] + 1e-4]);
+  const dry = st.care.mist < 0.12 && k > 2;
+
+  let chosen: { shape: PitcherShape; frame: Frame; len: number } | null = null;
+  if (!dry) {
+    for (const sc of [1, 0.8, 0.64]) {
+      const shape = makePitcherShape(subRng(st.seed, pid, 77), g.traits, { upper, upperness: climb, height: H0 * sc, tendrilRadius: r1 });
+      const local = pitcherSpheres(shape, { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
+      const rmax = Math.max(...local.map((s) => s.r));
+      let bestScore = -1e9;
+      for (let c = 0; c < 56; c++) {
+        const ang = rng.range(0, Math.PI * 2);
+        const rho = Lt * (upper ? rng.range(0.05, 0.5) : rng.range(0.08, 1.1));
+        const bx = T[0] + Math.cos(ang) * rho, bz = T[2] + Math.sin(ang) * rho;
+        // lower pitchers face the leaf tip, upper pitchers face away from it
+        let f: Vec3 = rho > 0.004 ? norm([T[0] - bx, 0, T[2] - bz]) : outward;
+        if (upper) f = [-f[0], 0, -f[2]];
+        f = norm(rotateAxis(f, [0, 1, 0], rng.range(-0.45, 0.45)));
+        const probe = yawFrame([bx, 0, bz], f);
+        const mid = framePoint(probe, [0, 0, local[2]!.c[2]]);
+        let by: number, rest = false;
+        if (!upper) {
+          const surf = restingSurface(mid[0], mid[2], rmax);
+          if (surf !== null) {
+            by = surf + 0.004 + shape.height * 0.015;
+            rest = true;
+          } else {
+            by = Math.max(T[1] - Lt * rng.range(0.55, 0.92), WORLD.shelfY + 0.012);
+          }
+        } else {
+          by = T[1] - Lt * rng.range(0.3, 0.85);
+        }
+        const B: Vec3 = [bx, by, bz];
+        const D = dist(T, B);
+        if (D > Lt * (rest ? 2.4 : 0.94) || D < Lt * 0.18) continue;
+        if (B[1] > T[1] - shape.height * 0.25) continue; // must hang below the leaf tip
+        const frame = yawFrame(B, f);
+        const sph = local.map((s) => ({ c: framePoint(frame, s.c), r: s.r }));
+        let bad = false, crowd = 0;
+        for (let i = 0; i < sph.length && !bad; i++) {
+          const s = sph[i]!;
+          if (solidPenetration(s.c, s.r * 0.92) > 0.0025) bad = true;
+          if (i + 1 < sph.length) {
+            const rr = Math.max(s.r, sph[i + 1]!.r);
+            if (col.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.003) > 0) bad = true;
+            else crowd += col.crowding(s.c, sph[i + 1]!.c, rr, () => false, 0.02);
+          }
+        }
+        if (bad) continue;
+        let s = rng.range(0, 0.3) + (rest ? 3 : 0) - (rest ? 0.6 : 2) * Math.abs(D / Lt - 0.62) - 25 * crowd + 1.2 * bz;
+        s -= 1.5 * Math.max(0, Math.abs(bx) - 0.3);
+        if (!upper && !rest) s -= 2 * (by - WORLD.shelfY);
+        if (s > bestScore) {
+          bestScore = s;
+          chosen = { shape, frame, len: Math.max(Lt, D * 1.1) };
+        }
+      }
+      if (chosen) break;
+    }
+  }
+
+  if (!chosen) {
+    // no room (or air too dry): the tendril hangs with a dry curl and no pitcher
+    const end = add(T, add(scale(dT, Lt * 0.25), [0, -Lt * 0.35, 0]));
+    const pts: Vec3[] = [];
+    for (let i = 0; i <= 8; i++) pts.push(bezier(T, addScaled(T, dT, Lt * 0.2), add(end, [0, Lt * 0.12, 0]), end, i / 8));
+    return { pts, r0, r1: r0 * 0.6, coiled: false, pitcher: null };
+  }
+
+  const { shape, frame } = chosen;
+  const B = frame.o;
+  const e = frameDir(frame, [0, Math.cos(shape.bendAngle), -shape.hip * Math.sin(shape.bendAngle)]);
+  const D = dist(T, B);
+  const slack = Math.max(0, chosen.len - D);
+  let pts: Vec3[] = [];
+  let coiled = false;
+
+  // an upper tendril coils round a trellis bar if one is within reach
+  let bar: Capsule | null = null, Q: Vec3 = [0, 0, 0];
+  if (upper) {
+    const M: Vec3 = [(T[0] + B[0]) / 2, (T[1] + B[1]) / 2, (T[2] + B[2]) / 2];
+    let bestCost = D + slack * 1.2 + 0.03;
+    for (const b of BARS) {
+      const q = closestOnSeg(M, b.a, b.b);
+      const cost = dist(T, q) + dist(q, B);
+      if (cost < bestCost && dist(T, q) > 0.025 && dist(q, B) > 0.03) {
+        bestCost = cost;
+        bar = b;
+        Q = q;
+      }
+    }
+  }
+  if (bar) {
+    const ax = norm(sub(bar.b, bar.a));
+    const Rh = bar.r + r1 + 0.0008;
+    const u0 = projectOff(sub(T, Q), ax), v0 = cross(ax, u0);
+    const turns = rng.range(1.4, 2.1), thMax = turns * Math.PI * 2;
+    const dirSign = dot(sub(B, T), ax) >= 0 ? 1 : -1;
+    const pitch = 0.011 * turns * dirSign;
+    const helix: Vec3[] = [];
+    const steps = Math.ceil(thMax / (Math.PI / 4));
+    for (let i = 0; i <= steps; i++) {
+      const th = (i / steps) * thMax;
+      const c = Math.cos(th) * Rh, s2 = Math.sin(th) * Rh, al = pitch * (i / steps - 0.5);
+      helix.push([Q[0] + ax[0] * al + u0[0] * c + v0[0] * s2, Q[1] + ax[1] * al + u0[1] * c + v0[1] * s2, Q[2] + ax[2] * al + u0[2] * c + v0[2] * s2]);
+    }
+    const h0 = helix[0]!, h1 = helix[helix.length - 1]!;
+    const t0 = norm(sub(helix[1]!, h0)), t1 = norm(sub(h1, helix[helix.length - 2]!));
+    const d0 = dist(T, h0), d1 = dist(h1, B);
+    for (let i = 0; i < 6; i++) pts.push(bezier(T, addScaled(T, dT, d0 * 0.4), addScaled(h0, t0, -d0 * 0.35), h0, i / 6));
+    pts = pts.concat(helix);
+    for (let i = 1; i <= 8; i++) pts.push(bezier(h1, addScaled(h1, t1, d1 * 0.35), add(addScaled(B, e, -d1 * 0.4), [0, -slack * 0.3, 0]), B, i / 8));
+    coiled = true;
+  } else {
+    const sag: Vec3 = [0, -slack * 0.55, 0];
+    const c1 = add(addScaled(T, dT, D * 0.38 + slack * 0.15), sag);
+    const c2 = add(addScaled(B, e, -(D * 0.3 + slack * 0.15)), sag);
+    const n = upper ? 24 : 12;
+    const loop = upper && rng.chance(0.7);
+    const side = norm(cross(sub(B, T), [0.3, 1, 0.2]));
+    const loopR = rng.range(0.006, 0.011), loopTurns = rng.range(1, 1.6);
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      let p = bezier(T, c1, c2, B, t);
+      if (loop && t > 0.3 && t < 0.78) {
+        const tt = (t - 0.3) / 0.48, win = Math.pow(Math.sin(Math.PI * tt), 1.5);
+        const th = tt * loopTurns * Math.PI * 2;
+        const tan = norm(sub(bezier(T, c1, c2, B, t + 0.01), p));
+        const u2 = projectOff(side, tan), v2 = cross(tan, u2);
+        p = add(p, add(scale(u2, loopR * win * (1 - Math.cos(th))), scale(v2, loopR * win * Math.sin(th))));
+      }
+      pts.push(p);
+    }
+    coiled = loop;
+  }
+  pts[0] = [T[0], T[1], T[2]];
+  pts[pts.length - 1] = [B[0], B[1], B[2]];
+
+  const prng = subRng(st.seed, pid, 78);
+  const look = makePitcherLook(prng, g.palette, g.traits, { upper, upperness: climb, height: shape.height, tendrilRadius: r1 });
+  const startAt = leaf.bornAt + leaf.growDays * 0.95;
+  const growDays = prng.range(8, 11) * mix(0.7, 1, size);
+  const openAt = startAt + growDays + prng.range(0.5, 1.5);
+  const pitcher: PitcherOrgan = {
+    id: pid,
+    row: takeRow(st),
+    name: pitcherName(st.seed, pid),
+    upper,
+    shape,
+    look,
+    frame,
+    startAt,
+    growDays,
+    openAt,
+    dieAt: openAt + g.pitcherLife * prng.range(0.85, 1.2) * mix(0.7, 1, size),
+    fed: [],
+  };
+  return { pts, r0, r1, coiled, pitcher };
+}
+
+// ---------------------------------------------------------------- branching and flowering
+
+function considerBranching(st: PlantState, env: Env, col: Colliders): void {
+  const P = st.params;
+  const main = st.axes[0]!;
+  const maxAxes = P.branching >= 1.6 ? 4 : P.branching < 0.2 ? 1 : 3;
+  if (st.axes.length >= maxAxes) return;
+  if (main.nodes.length < main.rosetteNodes + 5 || st.care.health < 0.55) return;
+  const rng = subRng(st.seed, Math.round(st.time * 4), 31);
+  if (!rng.chance(clamp01(0.4 * P.branching))) return;
+  const hasBasal = st.axes.some((a) => a.kind === 'basal');
+  if (!hasBasal || rng.chance(0.25)) {
+    // a basal shoot: pick the freest spot on the soil near the crown
+    let best: Vec3 | null = null, bestS = -1e9;
+    for (let i = 0; i < 10; i++) {
+      const ang = (i / 10) * Math.PI * 2 + rng.range(0, 0.5), rad = rng.range(0.035, 0.06);
+      const p: Vec3 = [Math.cos(ang) * rad, 0.003, Math.sin(ang) * rad];
+      const s = -col.crowding(p, add(p, [0, 0.06, 0]), 0.012, () => false, 0.01) * 50 + 0.5 * p[2] + rng.range(0, 0.1);
+      if (s > bestS) {
+        bestS = s;
+        best = p;
+      }
+    }
+    const p = best!;
+    const heading = norm([p[0] * 2.2, 1, p[2] * 2.2]);
+    startAxis(st, 'basal', p, heading, Math.max(4, Math.round(st.genome.rosetteNodes * 0.55)), 0.38, col, env);
+  } else {
+    const lo = main.rosetteNodes + 2, hi = main.nodes.length - 4;
+    if (hi <= lo) return;
+    const k = lo + rng.int(hi - lo);
+    const n = main.nodes[k]!, prev = main.nodes[k - 1]!;
+    const stemDir = norm(sub(n.pos, prev.pos));
+    let best: Vec3 | null = null, bestS = -1e9;
+    for (let i = 0; i < 8; i++) {
+      const radial = norm(rotateAxis(perp(stemDir), stemDir, (i / 8) * Math.PI * 2));
+      const h = norm(add(scale(radial, 0.75), scale(stemDir, 0.65)));
+      const tipP = addScaled(n.pos, h, 0.08);
+      const s = -col.crowding(n.pos, tipP, 0.01, (t) => t === main.id, 0.01) * 50 + 0.6 * radial[2] - 300 * solidPenetration(tipP, 0.01) + rng.range(0, 0.1);
+      if (s > bestS) {
+        bestS = s;
+        best = h;
+      }
+    }
+    const h = best!;
+    startAxis(st, 'branch', addScaled(n.pos, projectOff(h, stemDir), n.radius), h, 3, 0.6, col, env);
+  }
+}
+
+function considerFlowering(st: PlantState): void {
+  if (st.time < st.nextFlowerAt || st.care.health < 0.6) return;
+  const rng = subRng(st.seed, Math.round(st.time), 41);
+  const cands = st.axes.filter((a) => a.nodes.length >= a.rosetteNodes + 9);
+  if (cands.length === 0) return;
+  const axis = cands.find((a) => !a.ended) ?? cands[0]!;
+  // the last node the tip has actually reached
+  let k = axis.nodes.length - 1;
+  while (k > 1 && axis.nodes[k]!.bornAt > st.time) k--;
+  const n = axis.nodes[k]!, prev = axis.nodes[k - 1]!;
+  const stemDir = norm(sub(n.pos, prev.pos));
+  const dir = norm([stemDir[0] * 0.4 + rng.range(-0.15, 0.15), 1, stemDir[2] * 0.4 + 0.3]);
+  axis.flowers.push({ id: st.nextId++, row: takeRow(st), bornAt: st.time, node: k, dir, length: rng.range(0.24, 0.34), count: Math.round(rng.range(46, 70)), seed: rng.int(100000) });
+  st.nextFlowerAt = st.time + FLOWER_GROW_DAYS + FLOWER_BLOOM_DAYS + FLOWER_FADE_DAYS + rng.range(30, 55);
+}
+
+// ---------------------------------------------------------------- stepping
+
+/** Advance the plant by `days`. Deterministic for a given state, params and care history. */
+export function advance(st: PlantState, days: number, env: Env = DEFAULT_ENV): void {
+  let remaining = days;
+  let col: Colliders | null = null;
+  const colliders = (): Colliders => (col ??= buildColliders(st));
+  while (remaining > 1e-9) {
+    const dt = Math.min(0.25, remaining);
+    remaining -= dt;
+    const before = st.time;
+    st.time += dt;
+    drainCare(st.care, dt);
+    for (const axis of st.axes) {
+      let guard = 0;
+      while (!axis.ended && axis.nodes[axis.nodes.length - 1]!.bornAt <= st.time && guard++ < 8) {
+        if (!extendAxis(st, axis, env, colliders())) break;
+      }
+    }
+    if (st.time >= st.nextBranchCheck) {
+      st.nextBranchCheck = st.time + 6;
+      considerBranching(st, env, colliders());
+    }
+    considerFlowering(st);
+    // neglect: a badly kept plant drops its oldest leaves early
+    if (st.care.health < 0.3 && Math.floor(st.time / 2) !== Math.floor(before / 2)) {
+      let oldest: LeafOrgan | null = null;
+      for (const l of allLeaves(st)) if (l.bornAt + l.growDays < st.time && l.dieAt > st.time + 1 && (!oldest || l.bornAt < oldest.bornAt)) oldest = l;
+      if (oldest) {
+        oldest.dieAt = st.time + 1;
+        oldest.shedAt = Math.min(oldest.shedAt, oldest.dieAt + LEAF_SENESCE_DAYS + 3);
+        const p = oldest.tendril?.pitcher;
+        if (p) p.dieAt = Math.min(p.dieAt, st.time + 0.5);
+      }
+    }
+  }
+  prune(st);
+}
+
+/** Forget long-shed leaves once there are very many, to bound memory and the look table. */
+function prune(st: PlantState): void {
+  let count = 0;
+  for (const a of st.axes) for (const n of a.nodes) if (n.leaf) count++;
+  if (count <= 280) return;
+  const shed: { n: StemNode; at: number }[] = [];
+  for (const a of st.axes) for (const n of a.nodes) if (n.leaf && n.leaf.shedAt < st.time) shed.push({ n, at: n.leaf.shedAt });
+  shed.sort((x, y) => x.at - y.at);
+  for (let i = 0; i < shed.length && count > 240; i++, count--) shed[i]!.n.leaf = null;
+}
+
+// ---------------------------------------------------------------- queries and actions
+
+export function allLeaves(st: PlantState): LeafOrgan[] {
+  const out: LeafOrgan[] = [];
+  for (const a of st.axes) for (const n of a.nodes) if (n.leaf) out.push(n.leaf);
+  return out;
+}
+export function allPitchers(st: PlantState): { pitcher: PitcherOrgan; leaf: LeafOrgan }[] {
+  const out: { pitcher: PitcherOrgan; leaf: LeafOrgan }[] = [];
+  for (const l of allLeaves(st)) if (l.tendril?.pitcher) out.push({ pitcher: l.tendril.pitcher, leaf: l });
+  return out;
+}
+/** Pitchers that exist (bud or later, not yet shed) at time t. */
+export function livePitchers(st: PlantState, t = st.time): { pitcher: PitcherOrgan; leaf: LeafOrgan }[] {
+  return allPitchers(st).filter(({ pitcher, leaf }) => t >= pitcher.startAt && t < leaf.shedAt);
+}
+export function findPitcher(st: PlantState, id: number): { pitcher: PitcherOrgan; leaf: LeafOrgan } | null {
+  return allPitchers(st).find((x) => x.pitcher.id === id) ?? null;
+}
+
+/** Give a pitcher an insect. Only a mature pitcher accepts one, and only every few days. */
+export function feedPitcher(st: PlantState, id: number): boolean {
+  const f = findPitcher(st, id);
+  if (!f || !canFeed(f.pitcher, st.time)) return false;
+  f.pitcher.fed.push(st.time);
+  f.pitcher.dieAt += 2.5;
+  if (f.leaf.shedAt < f.pitcher.dieAt + PITCHER_SENESCE_DAYS + 2) f.leaf.shedAt = f.pitcher.dieAt + PITCHER_SENESCE_DAYS + 2;
+  st.care.food = clamp01(st.care.food + 0.3);
+  st.fedCount++;
+  return true;
+}
+
+export type PlantStage = 'seedling' | 'rosette' | 'young vine' | 'climbing vine' | 'flowering vine';
+export function plantStage(st: PlantState, t = st.time): PlantStage {
+  const main = st.axes[0]!;
+  let reached = 0;
+  for (const n of main.nodes) if (n.bornAt <= t) reached++;
+  for (const a of st.axes) for (const f of a.flowers) if (t >= f.bornAt && t < f.bornAt + FLOWER_GROW_DAYS + FLOWER_BLOOM_DAYS) return 'flowering vine';
+  if (reached < 5) return 'seedling';
+  if (reached < main.rosetteNodes + 2) return 'rosette';
+  if (reached < main.rosetteNodes + 10) return 'young vine';
+  return 'climbing vine';
+}
