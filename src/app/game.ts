@@ -156,7 +156,7 @@ export class Game {
       this.replayT += dt * this.replayRate;
       if (this.replayT >= this.plant.time) {
         this.replayT = null;
-        this.stage.plant.steps = 500;
+        this.stage.plant.steps = 3000;
         this.sound.chime();
         this.emit();
       } else viewT = this.replayT;
@@ -348,14 +348,14 @@ export class Game {
   replay(): void {
     if (this.replayT !== null) {
       this.replayT = null;
-      this.stage.plant.steps = 500;
+      this.stage.plant.steps = 3000;
       return this.emit();
     }
     if (this.plant.time < 2) return this.say('Nothing to replay yet — let it grow first');
     this.selected = null;
     this.replayT = 0;
     this.replayRate = this.plant.time / Math.min(40, Math.max(10, this.plant.time / 5));
-    this.stage.plant.steps = 160;
+    this.stage.plant.steps = 400;
     this.follow = true;
     this.emit();
   }

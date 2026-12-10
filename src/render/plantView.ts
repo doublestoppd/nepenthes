@@ -124,7 +124,7 @@ export class PlantView {
   private rooms = new Map<number, SwayRoom>();
   private roomsKey = -1;
   /** quantisation of growth values; coarser while replaying fast */
-  steps = 500;
+  steps = 3000;
   stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0 };
 
   constructor() {
@@ -170,7 +170,7 @@ export class PlantView {
     const last = axis.nodes[axis.nodes.length - 1]!;
     const settled = axis.ended && t > last.bornAt + 9;
     // the taper near the tip relaxes over a few days, so include coarse time until settled
-    return { sig: settled ? 'done' : `${q(tip, this.steps >> 2)},${q(t, 4)}`, settled };
+    return { sig: settled ? 'done' : `${q(tip, this.steps)},${q(t, this.steps >> 6)}`, settled };
   }
 
   /** Bring the meshes up to date with the plant at time t. Cheap when nothing changed. */

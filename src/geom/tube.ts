@@ -14,8 +14,12 @@ export interface TubeOpts {
   /** sway weight per point */
   sway: (k: number) => number;
   organRow: number;
+  /** a direction to line the first ring up with, so the cross-section does not turn as the tube's course changes */
+  ref?: Vec3;
   /** close the far end with a rounded point */
   cap?: boolean;
+  /** length of that point as a fraction of its usual length (default 1) */
+  capLength?: number;
   /** when set, the tube is rigid: every vertex samples the wind at this pivot */
   rigidPivot?: Vec3;
   rigid?: number;
@@ -32,6 +36,11 @@ export function buildTube(b: MeshBuilder, pts: readonly Vec3[], radii: readonly 
   }
   const us: Vec3[] = [];
   let u = perp(tang[0]!);
+  if (o.ref) {
+    const d0 = dot(o.ref, tang[0]!);
+    const c: Vec3 = [o.ref[0] - tang[0]![0] * d0, o.ref[1] - tang[0]![1] * d0, o.ref[2] - tang[0]![2] * d0];
+    if (Math.hypot(c[0], c[1], c[2]) > 0.05) u = norm(c);
+  }
   for (let k = 0; k < n; k++) {
     const t = tang[k]!;
     const d = dot(u, t);
@@ -58,7 +67,7 @@ export function buildTube(b: MeshBuilder, pts: readonly Vec3[], radii: readonly 
         k = n - 1;
         const f = (j - (n - 1)) / extra;
         r = radii[k]! * Math.sqrt(Math.max(0, 1 - f * f)) + 1e-6;
-        c = add(pts[k]!, scale(tang[k]!, radii[k]! * 1.6 * f));
+        c = add(pts[k]!, scale(tang[k]!, radii[k]! * 1.6 * f * (o.capLength ?? 1)));
       } else {
         r = radii[k]!;
         c = pts[k]!;

@@ -63,7 +63,11 @@ export function leafMidrib(shape: LeafShape, place: LeafPlacement, pose: LeafPos
   let d = norm(lerp3(place.stemDir, place.dir, mix(0.25, 1, open)));
   let s = norm(cross(cross(d, place.side), d));
   let n = norm(cross(s, d));
-  if (n[1] < 0 && Math.abs(d[1]) < 0.98) {
+  // Which face is up is settled by where the leaf ends up, not by the pose of the moment: otherwise the blade would
+  // flip over at some point as it reclines.
+  const dF = norm(place.dir);
+  const nF = norm(cross(norm(cross(cross(dF, place.side), dF)), dF));
+  if (nF[1] < 0 && Math.abs(dF[1]) < 0.98) {
     // keep the upper face up
     n = [-n[0], -n[1], -n[2]];
     s = [-s[0], -s[1], -s[2]];

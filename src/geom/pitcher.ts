@@ -134,7 +134,8 @@ export class PitcherForm {
     const e = g * g * (3 - 2 * g);
     // A pitcher starts as a nub no longer than the tendril is thick and lengthens from there, so it emerges
     // from the tendril tip instead of appearing at some small size.
-    const nub = Math.min(shape.height * 0.1, shape.baseRadius * 1.6);
+    // (it begins inside the tendril's rounded tip, which is kept until the bud has grown out through it)
+    const nub = shape.baseRadius * 0.06;
     this.H = mix(nub, shape.height, e);
     // the young bud is a slim club, a little fuller than its eventual proportions would give at that size
     this.closed = 1 - smoothstep(0.15, 0.7, g);
@@ -194,7 +195,8 @@ export class PitcherForm {
     }
     const club = base * (1 + 0.45 * this.club * smoothstep(0, 0.4, a) * (1 - 0.45 * smoothstep(0.7, 1, a)));
     // a bud is sealed: its top draws in to a blunt point that only widens into a mouth as the pitcher fills out
-    const tip = 1 - 0.7 * this.closed * Math.pow(smoothstep(0.55, 1, a), 1.4);
+    // (at the very start it comes to a point, like the bare tendril tip it grows from)
+    const tip = 1 - (0.7 + 0.28 * (1 - smoothstep(0, 0.12, clamp01(this.pose.grow)))) * this.closed * Math.pow(smoothstep(0.55, 1, a), 1.4);
     return Math.max(r, base * 0.999, club) * tip * this.H;
   }
   /** Extra axis length (fraction) of the rim at angle theta: oblique mouth plus neck. */
@@ -364,7 +366,7 @@ export function buildPitcher(
   const L = mouthLen * shape.lidLen * (shape.lid === 'round' ? 0.92 : 1) * (1 - 0.15 * F.wither);
   const W = mouthHalf * shape.lidWid * (shape.lid === 'round' ? 1.05 : 1) * (1 - 0.3 * F.wither);
   const nls = Math.max(6, Math.round(nu / 4)) * 2, nlt = Math.max(8, Math.round(nu / 2.5));
-  const th0 = Math.max(0.0006, L * 0.022);
+  const th0 = Math.max(0.0006 * Math.min(1, H / 0.012), L * 0.022);
   const dome = shape.lidDome * L * (1 + 0.8 * F.wither);
   const lidPoint = (i: number, j: number, side: 1 | -1): Vec3 => {
     const s = -1 + (2 * i) / nls;
@@ -391,7 +393,7 @@ export function buildPitcher(
   // ---- spur behind the hinge
   if (shape.spur > 0) {
     const dir = norm([0, 0.45, -1]);
-    const sl = shape.spur * H, sr = Math.max(0.0005, sl * 0.12);
+    const sl = shape.spur * H * smoothstep(0.02, 0.35, pose.grow), sr = Math.max(0.00005, sl * 0.12);
     const side: Vec3 = [1, 0, 0];
     const other = norm(cross(dir, side));
     const base = addScaled(hinge, dir, -sr * 0.5);
@@ -444,7 +446,7 @@ export function buildPitcher(
           const wwLocal = Math.hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]);
           const jit = ((hash2(shape.quirk, m * 7 + (sgn > 0 ? 1 : 0)) % 1000) / 1000 - 0.5) * 0.5;
           const fl = wwLocal * shape.fringe * (0.8 + jit);
-          const hw = Math.max(0.00025, wwLocal * 0.045);
+          const hw = Math.max(0.00025 * Math.min(1, wwLocal / 0.0015), wwLocal * 0.045);
           const tip = add(addScaled(p, dir, fl), scale(along, fl * (0.15 + jit * 0.5)));
           const nrm = norm(cross(along, dir));
           for (const side of [1, -1]) {

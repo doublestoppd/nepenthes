@@ -1,6 +1,6 @@
 // Turns engine state at a given time into mesh data, organ by organ.
 // Pure TypeScript: the same code can feed three.js or another engine.
-import { type Frame, type Vec3, clamp01, dist, mix, norm, scale, smoothstep, sub } from '../core/vec';
+import { type Frame, type Vec3, clamp01, cross, dist, mix, norm, scale, smoothstep, sub } from '../core/vec';
 import { buildFlowerSpike } from '../geom/flower';
 import { buildLeaf, leafMidrib } from '../geom/leaf';
 import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LOOK_ROW_FLOATS } from '../geom/look';
@@ -102,11 +102,17 @@ const roomWeight = (room: number): number => Math.max(0, room - 0.0008) / 0.0056
 
 export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: LeafOrgan, t: number, room?: SwayRoom): LeafUnitAnchors {
   const lp = leafPose(leaf, t);
+  // The stem is slim at its tip and fills out over its first days; the leaf rides on its surface as it does, so a new
+  // leaf sits on the young stem instead of standing off where the surface will be later.
+  const nodeR0 = leaf.shape.clasp / 2.6;
+  const slim = 1 - mix(0.55, 1, clamp01((t - leaf.bornAt) / 8));
+  const radial = cross(leaf.side, leaf.stemDir);
+  const anchor: Vec3 = [leaf.anchor[0] - radial[0] * nodeR0 * 0.7 * slim, leaf.anchor[1] - radial[1] * nodeR0 * 0.7 * slim, leaf.anchor[2] - radial[2] * nodeR0 * 0.7 * slim];
   const base = stemSway(leaf.anchor);
   // a leaf with something solid close by moves only as far as the gap allows; it never stops altogether
   const freeTipW = base + 0.5 + 2.2 * (leaf.shape.length / 0.2) * mix(0.3, 1, lp.grow);
   const tipW = room ? Math.max(base + 0.12, Math.min(freeTipW, roomWeight(room.leaf))) : freeTipW;
-  const a = buildLeaf(sheet, leaf.shape, { anchor: leaf.anchor, dir: leaf.dir, side: leaf.side, stemDir: leaf.stemDir }, lp, leaf.row, { base, tip: tipW });
+  const a = buildLeaf(sheet, leaf.shape, { anchor, dir: leaf.dir, side: leaf.side, stemDir: leaf.stemDir }, lp, leaf.row, { base, tip: tipW });
   const td = leaf.tendril;
   const out: LeafUnitAnchors = { leafTip: a.tip, pitcherBase: null, pitcher: null };
   const tg = td ? tendrilGrow(leaf, t) : 0;
@@ -145,7 +151,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     // The leaf is anchored just under the stem's surface. Run the strand back to the stem's core and close it there,
     // so its end is always buried however thin the stem is.
     const P0 = pts[0]!, d0 = mid.d[0]!, r0 = Math.min(radii[0]!, nodeR * 0.55);
-    for (const [back, r] of [[0.8, r0], [1.3, r0 * 0.05]] as const) {
+    const root = mix(0.03, 1, smoothstep(0, 0.1, lp.grow));
+    for (const [back0, r] of [[0.8, r0], [1.3, r0 * 0.05]] as const) {
+      const back = back0 * root;
       pts.unshift([P0[0] - d0[0] * nodeR * back, P0[1] - d0[1] * nodeR * back, P0[2] - d0[2] * nodeR * back]);
       radii.unshift(r);
       sway.unshift(sway[0]!);
@@ -153,9 +161,14 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     }
   }
   let B: Vec3 | null = null;
-  if (td && tg > 0) {
+  if (td) {
     const T = td.pts[0]!;
-    const ctrl: Vec3[] = td.pts.map((q) => [a.tip[0] + (q[0] - T[0]) * tg, a.tip[1] + (q[1] - T[1]) * tg, a.tip[2] + (q[2] - T[2]) * tg]);
+    // The tendril is there from the day the leaf is: until it starts to lengthen it is only the leaf's fine point,
+    // a couple of midrib-widths long, so nothing is added or swapped when it sets off.
+    let full = 0;
+    for (let i = 1; i < td.pts.length; i++) full += dist(td.pts[i - 1]!, td.pts[i]!);
+    const sc = Math.max(tg, (2.2 * rTip) / Math.max(1e-6, full));
+    const ctrl: Vec3[] = td.pts.map((q) => [a.tip[0] + (q[0] - T[0]) * sc, a.tip[1] + (q[1] - T[1]) * sc, a.tip[2] + (q[2] - T[2]) * sc]);
     const path = smoothPath(ctrl, td.coiled ? 2 : 3);
     const n = path.length;
     // A young tendril is not a miniature of its final course (its coils would bunch into knots): it grows out as a
@@ -196,7 +209,11 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       }
       // the last step runs exactly along that axis, so the tube's end ring and the pitcher's first ring lie in one plane
       const step = (len / m) * 0.7;
-      if (align >= 1) path[n - 2] = [E[0] - dB[0] * step, E[1] - dB[1] * step, E[2] - dB[2] * step];
+      const w = smoothstep(0.6, 1, align);
+      if (w > 0) {
+        const o = path[n - 2]!;
+        path[n - 2] = [mix(o[0], E[0] - dB[0] * step, w), mix(o[1], E[1] - dB[1] * step, w), mix(o[2], E[2] - dB[2] * step, w)];
+      }
     }
     // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
     const freeEndW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : freeTipW + 0.7;
@@ -221,7 +238,10 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     B = path[n - 1]!;
     out.pitcherBase = B;
   }
-  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, cap: !drawPitcher || !B });
+  // The rounded tip stays while the bud grows out through it, drawing back into the bud's base as it does, so the
+  // bud emerges from the tip instead of replacing it.
+  const budGrow = p && drawPitcher ? pitcherPose(p, t).grow : 0;
+  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
   if (!td || !B) return out;
   const endW = sway[sway.length - 1]!;
   // whatever the tendril's radius is where it ends right now, the pitcher starts from exactly that
@@ -274,8 +294,10 @@ export function axisPath(axis: Axis, t: number): { pts: Vec3[]; radii: number[];
       const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
       const p: Vec3 = [0, 0, 0];
       for (let i = 0; i < 3; i++) p[i] = h00 * a.pos[i]! + h10 * L * d0[i]! + h01 * b.pos[i]! + h11 * L * d1[i]!;
-      const nd = u < us[s]! ? 0 : long ? SPAN_NODE[s]! : 0.3;
-      push(p, mix(a.radius, b.radius, u) * (long ? 1 + 0.2 * nd : 1), mix(a.bornAt, b.bornAt, u), nd);
+      // a node's swelling and ring come in over the days after the tip has passed, not the instant it arrives
+      const bornHere = mix(a.bornAt, b.bornAt, u);
+      const nd = (u < us[s]! ? 0 : long ? SPAN_NODE[s]! : 0.3) * smoothstep(0, 2.5, t - bornHere);
+      push(p, mix(a.radius, b.radius, u) * (long ? 1 + 0.2 * nd : 1), bornHere, nd);
       if (u >= uEnd) break;
     }
   }
