@@ -147,6 +147,7 @@ export class Stage {
   look: LookSettings = { ...DEFAULT_LOOK };
   fps = 60;
   private fpsAcc = 0;
+  private lastFrameMs = 0;
   private fpsN = 0;
   private tmp = new THREE.Color();
   private ray = new THREE.Raycaster();
@@ -173,6 +174,10 @@ export class Stage {
     // across, so a second set of samples on the canvas would only be paid for and thrown away
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    const gl = this.renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    this.gpu = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? 'unknown');
+    this.softwareGpu = /swiftshader|llvmpipe|software|basic render/i.test(this.gpu);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -251,6 +256,9 @@ export class Stage {
     this.lastW = w;
     this.lastH = h;
     this.renderer.setSize(w, h, false);
+    // A large desktop canvas has several times the pixels of a phone. Start it at about 2.3 megapixels; if the machine
+    // has headroom the adaptive resolution raises it from there.
+    if (this.adaptive) this.resScale = Math.min(this.resScale, Math.max(this.minScale(), Math.round(Math.sqrt(2.3e6 / this.fullPixels()) * 20) / 20));
     this.rig.resize(w, h);
     if (this.started) this.draw();
   }
@@ -371,7 +379,11 @@ export class Stage {
 
   frame(dt: number, st: PlantState, viewTime: number, selectedRow: number): void {
     this.time += dt;
-    this.fpsAcc += dt;
+    // the frame rate is measured on the real clock: the time step handed in is capped, which would hide a crawl
+    const nowMs = performance.now();
+    const real = this.lastFrameMs ? (nowMs - this.lastFrameMs) / 1000 : dt;
+    this.lastFrameMs = nowMs;
+    this.fpsAcc += real;
     this.fpsN++;
     if (this.fpsAcc >= 0.5) {
       this.fps = this.fpsN / this.fpsAcc;
@@ -395,7 +407,7 @@ export class Stage {
     for (const s of this.plant.spots.values()) if (viewTime > s.pitcher.openAt && viewTime < s.pitcher.dieAt) hover.push(new THREE.Vector3(...s.anchors.mouth));
     this.life.update(dt, this.time, hover, this.daylight);
     this.draw();
-    this.adapt(dt);
+    this.adapt(real);
   }
 
   /** Render the scene, through the lens pass when it is on. */
@@ -407,7 +419,7 @@ export class Stage {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     size.set(Math.max(2, Math.round(size.x * this.resScale)), Math.max(2, Math.round(size.y * this.resScale)));
     if (!this.rt) {
-      this.rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4, depthBuffer: true });
+      this.rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: this.samples, depthBuffer: true });
       this.rt.depthTexture = new THREE.DepthTexture(size.x, size.y);
     } else if (this.rt.width !== size.x || this.rt.height !== size.y) {
       this.rt.setSize(size.x, size.y);
@@ -432,11 +444,12 @@ export class Stage {
 
   /**
    * Adaptive resolution: when the frame rate stays under target the picture is rendered at fewer pixels (never less
-   * than 60 % of full) and stretched; when it has run at full speed for a while it tries one step back up, waiting
+   * than 60 % of full on a phone, lower on a large desktop canvas) and stretched; when it has run at full speed for a while it tries one step back up, waiting
    * longer each time a step up did not hold. Nothing else is ever reduced: no motion, no geometry, no effects.
    */
   private adapt(dt: number): void {
-    if (!this.adaptive || dt <= 0 || dt > 0.25 || document.hidden) return;
+    // (a gap of over a second is the tab having been away, not a slow frame)
+    if (!this.adaptive || dt <= 0 || dt > 1 || document.hidden) return;
     // judged on two-second averages, never on single frames: one slow frame while zooming must not change anything
     this.winT += dt;
     this.winN++;
@@ -444,27 +457,60 @@ export class Stage {
     const f = this.winN / this.winT;
     this.winT = this.winN = 0;
     // the target is 30 frames a second: below that quality gives way, and it is only raised again with clear headroom
-    if (f < 28) { this.slowT++; this.fastT = 0; } else { this.slowT = 0; if (f > 40) this.fastT += 2; }
-    if (this.slowT >= 2 && this.resScale <= 0.6 && !this.autoLensOff && this.look.lens !== false) {
-      // last resort, after resolution: drop the lens pass
-      this.autoLensOff = true;
+    // (a frame rate far under target counts double and takes a double step, so a slow machine is not left waiting)
+    const crawl = f < 18;
+    if (f < 28) { this.slowT += crawl ? 2 : 1; this.fastT = 0; } else { this.slowT = 0; if (f > 40) this.fastT += 2; }
+    const floor = this.minScale();
+    const down = (): void => {
       if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
       this.wentUp = false;
       this.slowT = this.fastT = 0;
-    } else if (this.fastT >= this.retry && this.resScale >= 1 && this.autoLensOff) {
+    };
+    if (this.slowT >= 2 && this.resScale > floor) {
+      this.resScale = Math.max(floor, Math.round((this.resScale - (crawl ? 0.2 : 0.1)) * 20) / 20);
+      down();
+    } else if (this.slowT >= 2 && !this.autoLensOff && this.look.lens !== false) {
+      // after resolution: drop the lens pass
+      this.autoLensOff = true;
+      down();
+    } else if (this.slowT >= 2 && this.samples > 0) {
+      // last resort: the smoothing of edges
+      this.samples = 0;
+      this.rt?.dispose();
+      this.rt = null;
+      down();
+    } else if (this.fastT >= this.retry && this.samples === 0) {
+      this.samples = 4;
+      this.rt?.dispose();
+      this.rt = null;
+      this.wentUp = true;
+      this.slowT = this.fastT = 0;
+    } else if (this.fastT >= this.retry && this.autoLensOff) {
       this.autoLensOff = false;
       this.wentUp = true;
       this.slowT = this.fastT = 0;
-    } else if (this.slowT >= 2 && this.resScale > 0.6) {
-      this.resScale = Math.max(0.6, Math.round((this.resScale - 0.1) * 10) / 10);
-      if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
-      this.wentUp = false;
-      this.slowT = this.fastT = 0;
     } else if (this.fastT >= this.retry && this.resScale < 1) {
-      this.resScale = Math.min(1, Math.round((this.resScale + 0.1) * 10) / 10);
+      this.resScale = Math.min(1, Math.round((this.resScale + 0.1) * 20) / 20);
       this.wentUp = true;
       this.slowT = this.fastT = 0;
     }
+  }
+  /** Pixels in the canvas at full resolution. */
+  private fullPixels(): number {
+    const s = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    return Math.max(1, s.x * s.y);
+  }
+  /** The lowest resolution allowed: 60 % on a phone-sized canvas, lower on a large one, never under about 0.9 megapixels. */
+  private minScale(): number {
+    return Math.min(0.6, Math.max(0.35, Math.round(Math.sqrt(0.9e6 / this.fullPixels()) * 20) / 20));
+  }
+  private samples = 4;
+  /** Name of the graphics processor as the browser reports it, and whether it is a software one. */
+  readonly gpu: string;
+  readonly softwareGpu: boolean;
+  /** size of the picture being rendered, before it is stretched to the canvas */
+  renderSize(): [number, number] {
+    return this.rt ? [this.rt.width, this.rt.height] : [0, 0];
   }
   /** true while adaptive quality has switched the lens pass off */
   autoLensOff = false;

@@ -56,6 +56,9 @@ export interface Snapshot {
   fps: number;
   /** fraction of full resolution the picture is being rendered at */
   res: number;
+  renderSize: [number, number];
+  gpu: string;
+  softwareGpu: boolean;
   calls: number;
   triangles: number;
   plantTriangles: number;
@@ -247,6 +250,9 @@ export class Game {
       hour: this.stage.hour,
       fps: this.stage.fps,
       res: this.stage.resScale,
+      renderSize: this.stage.renderSize(),
+      gpu: this.stage.gpu,
+      softwareGpu: this.stage.softwareGpu,
       calls: info.calls,
       triangles: info.triangles,
       plantTriangles: this.stage.plant.stats.triangles,

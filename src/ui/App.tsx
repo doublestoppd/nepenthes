@@ -103,7 +103,7 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
       <Section title="Statistics">
         <dl className="stats">
           <dt>Frame rate</dt><dd>{s.fps.toFixed(0)} fps</dd>
-          <dt>Resolution</dt><dd>{Math.round(s.res * 100)}%</dd>
+          <dt>Resolution</dt><dd>{Math.round(s.res * 100)}% ({s.renderSize[0]}×{s.renderSize[1]})</dd>
           <dt>Draw calls</dt><dd>{s.calls}</dd>
           <dt>Triangles drawn</dt><dd>{(s.triangles / 1000).toFixed(0)}k</dd>
           <dt>Plant triangles</dt><dd>{(s.plantTriangles / 1000).toFixed(0)}k</dd>
@@ -112,6 +112,8 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
           <dt>Health</dt><dd>{Math.round(s.health * 100)}%</dd>
           <dt>Age</dt><dd>{s.day} days</dd>
         </dl>
+        <p className="hint">Graphics: {s.gpu}</p>
+        {s.softwareGpu && <p className="hint">This browser is drawing without the graphics processor, which is very slow. In Chrome, turn on "Use graphics acceleration when available" in Settings → System and restart it.</p>}
         <button className="small" onClick={() => game.resetAdvanced()}>Reset growth and look settings</button>
       </Section>
     </aside>
