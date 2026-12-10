@@ -1,11 +1,11 @@
 // Turns engine state at a given time into mesh data, organ by organ.
 // Pure TypeScript: the same code can feed three.js or another engine.
-import { type Frame, type Vec3, clamp01, dist, mix, norm, sub } from '../core/vec';
+import { type Frame, type Vec3, clamp01, dist, mix, norm, smoothstep, sub } from '../core/vec';
 import { buildFlowerSpike } from '../geom/flower';
 import { buildLeaf, leafMidrib } from '../geom/leaf';
 import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LOOK_ROW_FLOATS } from '../geom/look';
 import { MeshBuilder, Part } from '../geom/mesh';
-import { type PitcherAnchors, buildPitcher } from '../geom/pitcher';
+import { type PitcherAnchors, PitcherForm, buildPitcher } from '../geom/pitcher';
 import { buildTube, smoothPath } from '../geom/tube';
 import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, pitcherSenescence, tendrilGrow } from '../engine/timeline';
 import type { Axis, FlowerOrgan, LeafOrgan, PlantState } from '../engine/types';
@@ -48,38 +48,90 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   const a = buildLeaf(sheet, leaf.shape, { anchor: leaf.anchor, dir: leaf.dir, side: leaf.side, stemDir: leaf.stemDir }, lp, leaf.row, { base, tip: tipW });
   const td = leaf.tendril;
   const out: LeafUnitAnchors = { leafTip: a.tip, pitcherBase: null, pitcher: null };
-  if (!td) return out;
-  const tg = tendrilGrow(leaf, t);
-  if (tg <= 0) return out;
-  const T = td.pts[0]!;
-  const ctrl: Vec3[] = td.pts.map((p) => [a.tip[0] + (p[0] - T[0]) * tg, a.tip[1] + (p[1] - T[1]) * tg, a.tip[2] + (p[2] - T[2]) * tg]);
-  const path = smoothPath(ctrl, td.coiled ? 2 : 3);
-  const n = path.length;
-  const p = td.pitcher;
+  const tg = td ? tendrilGrow(leaf, t) : 0;
+  const p = td?.pitcher ?? null;
   const resting = !!p && !p.upper;
-  // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
-  const endW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : tipW + 0.7;
-  const coilGrip = td.coiled && !!p;
+
+  // The midrib is one solid, tapering strand: it leaves the stem as a round petiole, runs under the blade as its keel,
+  // and carries on past the tip as the tendril. Building it as a single tube is what makes those joints seamless.
+  const mid = a.midrib;
+  const segs = mid.p.length - 1;
+  const gs = mix(0.3, 1, lp.grow);
   const rs = mix(0.55, 1, tg);
-  const radii = path.map((_, k) => mix(td.r0, td.r1, k / (n - 1)) * rs);
-  const B = path[n - 1]!;
-  buildTube(solid, path, radii, {
-    part: Part.tendril,
-    sides: 6,
-    organRow: leaf.row,
-    sway: (k) => {
+  const rTip = (td ? td.r0 : leaf.shape.tipRadius) * (td && tg > 0 ? rs : gs);
+  // radius of the stem at this node (the leaf's clasp width was derived from it): the strand is never thicker than the stem it grows from
+  const nodeR = leaf.shape.clasp / 2.6;
+  const rBase = Math.max(rTip, Math.min(0.0029, leaf.shape.width * 0.04, nodeR * 0.48) * gs);
+  const pts: Vec3[] = [], radii: number[] = [], sway: number[] = [], tint: number[] = [];
+  for (let k = 0; k <= segs; k++) {
+    const u = k / segs;
+    // thickest where it joins the stem, with a short flare into the node
+    const r = mix(rBase, rTip, Math.pow(u, 0.8)) * (1 + 0.55 * (1 - smoothstep(0, 0.08, u)));
+    // it hangs beneath the blade, coming back to the centre line at the tip
+    const drop = r * 0.8 * (1 - smoothstep(0.75, 1, u));
+    const P = mid.p[k]!, N = mid.n[k]!;
+    pts.push([P[0] - N[0] * drop, P[1] - N[1] * drop, P[2] - N[2] * drop]);
+    radii.push(r);
+    sway.push(mix(base, tipW, Math.pow(u, 1.4)));
+    tint.push(0.3 * u * u);
+  }
+  {
+    // The leaf is anchored just under the stem's surface. Run the strand back to the stem's core and close it there,
+    // so its end is always buried however thin the stem is.
+    const P0 = pts[0]!, d0 = mid.d[0]!, r0 = Math.min(radii[0]!, nodeR * 0.55);
+    for (const [back, r] of [[0.8, r0], [1.3, r0 * 0.05]] as const) {
+      pts.unshift([P0[0] - d0[0] * nodeR * back, P0[1] - d0[1] * nodeR * back, P0[2] - d0[2] * nodeR * back]);
+      radii.unshift(r);
+      sway.unshift(sway[0]!);
+      tint.unshift(0);
+    }
+  }
+  let B: Vec3 | null = null;
+  if (td && tg > 0) {
+    const T = td.pts[0]!;
+    const ctrl: Vec3[] = td.pts.map((q) => [a.tip[0] + (q[0] - T[0]) * tg, a.tip[1] + (q[1] - T[1]) * tg, a.tip[2] + (q[2] - T[2]) * tg]);
+    const path = smoothPath(ctrl, td.coiled ? 2 : 3);
+    const n = path.length;
+    if (p && n > 6) {
+      // Arrive along the pitcher's own axis, so the tendril flows into its base instead of meeting it at an angle.
+      const t0 = new PitcherForm(p.shape, { grow: 1, lidOpen: 1, wither: 0 }).tangent(0);
+      const f = p.frame;
+      const dB = norm([f.x[0] * t0[0] + f.y[0] * t0[1] + f.z[0] * t0[2], f.x[1] * t0[0] + f.y[1] * t0[1] + f.z[1] * t0[2], f.x[2] * t0[0] + f.y[2] * t0[1] + f.z[2] * t0[2]]);
+      const m = Math.min(5, n - 3);
+      const Q = path[n - 1 - m]!, Qp = path[n - 2 - m]!, E = path[n - 1]!;
+      const dQ = norm(sub(Q, Qp));
+      const len = dist(Q, E);
+      for (let s = 1; s < m; s++) {
+        const u = s / m, u2 = u * u, u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+        const q: Vec3 = [0, 0, 0];
+        for (let i = 0; i < 3; i++) q[i] = h00 * Q[i]! + h10 * len * dQ[i]! + h01 * E[i]! + h11 * len * dB[i]!;
+        path[n - 1 - m + s] = q;
+      }
+    }
+    // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
+    const endW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : tipW + 0.7;
+    const coilGrip = td.coiled && !!p;
+    for (let k = 1; k < n; k++) {
       const u = k / (n - 1);
+      pts.push(path[k]!);
+      // slender for most of its length, swelling into the base of the pitcher
+      radii.push(mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) : u) * rs);
       const w = mix(tipW, endW, u * u * (3 - 2 * u));
-      return coilGrip ? w * (1 - 0.85 * Math.pow(Math.sin(Math.PI * u), 2)) : w;
-    },
-    cap: !p,
-  });
-  out.pitcherBase = B;
+      sway.push(coilGrip ? w * (1 - 0.85 * Math.pow(Math.sin(Math.PI * u), 2)) : w);
+      tint.push(mix(0.3, 1, smoothstep(0, 0.3, u)));
+    }
+    B = path[n - 1]!;
+    out.pitcherBase = B;
+  }
+  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, cap: !p || !B });
+  if (!td || !B) return out;
+  const endW = sway[sway.length - 1]!;
   if (p && t >= p.startAt - 0.5) {
     const pose = pitcherPose(p, t);
     const big = p.shape.height > 0.085;
     const frame: Frame = { o: B, x: p.frame.x, y: p.frame.y, z: p.frame.z };
-    out.pitcher = buildPitcher(solid, p.shape, pose, frame, big ? { radial: 40, rings: 30 } : { radial: 32, rings: 24 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 });
+    out.pitcher = buildPitcher(solid, p.shape, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 });
   }
   return out;
 }
@@ -175,7 +227,14 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       buf[18] = lin(tc[2]);
       setRow(leaf.row, buf);
       const p = leaf.tendril?.pitcher;
-      if (p) setRow(p.row, encodePitcherLook(p.look, p.shape, pitcherSenescence(p, t), buf));
+      if (p) {
+        encodePitcherLook(p.look, p.shape, pitcherSenescence(p, t), buf);
+        // the tendril's colour, so the base of the pitcher can grade into it
+        buf[29] = lin(tc[0]);
+        buf[30] = lin(tc[1]);
+        buf[31] = lin(tc[2]);
+        setRow(p.row, buf);
+      }
     }
     for (const f of axis.flowers) {
       const pose = flowerPose(f, t);

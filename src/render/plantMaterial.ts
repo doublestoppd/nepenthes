@@ -209,7 +209,8 @@ void plantSurface() {
     gRimK = 0.5;
     gAO = 1.0 - 0.3 * node;
   } else if (part < 1.5) { // tendril
-    gAlbedo = lookTexel(4, row).rgb * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
+    // midrib colour under the leaf, grading into the tendril's own colour beyond the tip
+    gAlbedo = mix(lookTexel(2, row).rgb * 0.8, lookTexel(4, row).rgb, clamp(vLocal.x, 0.0, 1.0)) * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
     gAlbedo = mix(gAlbedo, brown, smoothstep(0.1, 0.9, sen));
     gRough = 0.45;
   } else if (part < 2.5) { // leaf blade
@@ -265,14 +266,17 @@ void plantSurface() {
     float gloss = t5.y;
     vec3 c;
     if (part < 3.5) { // body
-      float m = patternMask(kind, uvw, cells, aspect, seed, density);
+      // the markings fade out and the colour grades into the tendril where the two join
+      float join = smoothstep(0.0, 0.16, a);
+      float m = patternMask(kind, uvw, cells, aspect, seed, density) * smoothstep(0.03, 0.2, a);
       c = mix(t0.rgb, t1.rgb, m * contrast);
       c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (pnoise(vec2(uvw.x * cells, a * 4.0), cells) - 0.5)));
-      c *= 0.93 + 0.14 * pnoise(vec2(uvw.x * cells * 6.0, a * 40.0), cells * 6.0);
-      float pore = pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0);
+      c *= 0.93 + 0.14 * join * pnoise(vec2(uvw.x * cells * 6.0, a * 40.0), cells * 6.0);
+      c = mix(t7.yzw, c, join);
+      float pore = mix(0.5, pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0), join);
       // faint nerves run the length of the body
       float nvx = uvw.x * cells * 5.0;
-      float nerve = (0.5 + 0.5 * cos(nvx * 6.2832)) * (1.0 - smoothstep(0.15, 0.5, fwidth(nvx)));
+      float nerve = (0.5 + 0.5 * cos(nvx * 6.2832)) * (1.0 - smoothstep(0.15, 0.5, fwidth(nvx))) * join;
       c *= 1.0 - 0.07 * nerve;
       gRough = mix(0.55, 0.22, gloss) + 0.16 * (pore - 0.5);
       gBump = 0.0001 * pore + 0.00009 * nerve;

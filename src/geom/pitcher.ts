@@ -169,7 +169,8 @@ export class PitcherForm {
     if (a < this.vb * 1.2) r = Math.min(r, this.Rb * 0.9);
     const base = this.profile[0]!;
     const infl = mix(1, this.inflate, smoothstep(0.02, 0.3, a));
-    r = base + (r - base) * infl;
+    // leave the tendril with no step and no kink: the swelling starts from zero slope
+    r = base + (r - base) * infl * smoothstep(0, 0.09, a);
     // no real pitcher is a perfect solid of revolution: a fuller belly in front and a couple of soft lobes,
     // fading out toward the tendril and the mouth so the rim, peristome and lid are unaffected
     const env = smoothstep(0.08, 0.3, a) * (1 - smoothstep(0.7, 0.92, a));

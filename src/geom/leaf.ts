@@ -108,15 +108,18 @@ export function leafHalfWidth(shape: LeafShape, t: number, pose: LeafPose): numb
     const ex = Math.log(0.5) / Math.log(clamp01(shape.widest) || 0.5);
     // the blade narrows gradually into the petiole rather than flaring from it
     const blade = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, ex))), mix(1.7, 0.72, smoothstep(0, 0.5, u)));
-    w = pw * (1 - smoothstep(0, 0.6, u)) + blade;
+    // an acute tip that runs out along the midrib instead of ending bluntly
+    w = pw * (1 - smoothstep(0, 0.6, u)) + blade * (1 - 0.8 * smoothstep(0.66, 1, u));
   }
-  // smooth the petiole-to-blade corner a little and clasp the stem at the base
-  const clasp = (shape.clasp * 0.5 * (0.3 + 0.7 * g)) * (1 - smoothstep(0, 0.12, t));
-  const tip = shape.tipRadius * mix(0.5, 1, g);
-  return Math.max(W * w + clasp, tip);
+  // at the stem the wings start from nothing, so the leaf joins by its round midrib rather than as a flat sheet
+  const rise = smoothstep(0, 0.1, t);
+  const clasp = shape.clasp * 0.22 * (0.3 + 0.7 * g) * Math.sin(Math.PI * Math.min(1, t / 0.2)) * (t < 0.2 ? 1 : 0);
+  return Math.max((W * w + clasp) * rise, shape.tipRadius * 0.4);
 }
 
 export interface LeafAnchors {
+  /** the sampled midrib the blade was built on */
+  midrib: Midrib;
   tip: Vec3;
   tipDir: Vec3;
   tipNormal: Vec3;
@@ -177,12 +180,12 @@ export function buildLeaf(
   // the midline keeps the exact midrib weight so the tendril joins without a gap
   for (let j = 0; j <= segments; j++) b.setSwayFlex(start + j * w + nu / 2, mix(sway.base, sway.tip, Math.pow(j / segments, 1.4)));
   const last = segments;
-  return { tip: m.p[last]!, tipDir: m.d[last]!, tipNormal: m.n[last]! };
+  return { midrib: m, tip: m.p[last]!, tipDir: m.d[last]!, tipNormal: m.n[last]! };
 }
 
 /** Convenience for callers that only need the tip. */
 export function leafTip(shape: LeafShape, place: LeafPlacement, pose: LeafPose): LeafAnchors {
   const m = leafMidrib(shape, place, pose);
   const k = m.p.length - 1;
-  return { tip: add(m.p[k]!, [0, 0, 0]), tipDir: m.d[k]!, tipNormal: m.n[k]! };
+  return { midrib: m, tip: add(m.p[k]!, [0, 0, 0]), tipDir: m.d[k]!, tipNormal: m.n[k]! };
 }
