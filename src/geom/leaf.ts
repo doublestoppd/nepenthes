@@ -166,6 +166,11 @@ export function buildLeaf(
       up += shape.wave * shape.width * env * as * as * Math.sin(shape.waveFreq * 6.2832 * t + shape.phase + (sx > 0 ? 0 : 1.7));
       up += 0.45 * shape.wave * shape.width * env * as * Math.sin(shape.waveFreq * 2.3 * 6.2832 * t + shape.phase * 1.7 + (sx > 0 ? 2.1 : 0));
       up -= pose.wither * hw * 0.25 * as * Math.sin(t * 9 + shape.phase);
+      // a tighter ruffle right at the margin, different on the two sides, and a few broad, shallow swellings in the
+      // blade itself: no leaf is a smooth developable sheet
+      const ph = shape.phase;
+      up += 0.55 * shape.wave * shape.width * env * as * as * as * as * Math.sin(shape.waveFreq * 3.7 * 6.2832 * t + ph * 2.9 + (sx > 0 ? 0.6 : 3.3));
+      up += 0.016 * shape.width * env * smoothstep(0.05, 0.4, as) * (Math.sin(t * 11 + ph + sx * 2.3) * Math.sin(as * 5 + ph * 1.3 + t * 3) + 0.6 * Math.sin(t * 5.3 - ph * 0.7 + (sx > 0 ? 1.1 : 2.9)));
       up += groove * open * smoothstep(0, 0.1, as) * Math.min(1, hw / (0.2 * shape.width + 1e-6));
       // the margin rolls under slightly
       up -= hw * 0.07 * smoothstep(0.82, 1, as) * open;

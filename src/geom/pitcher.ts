@@ -193,6 +193,19 @@ export class PitcherForm {
       // (fuller in front, flatter behind, a little compressed from side to side)
       r *= 1 + env * (0.06 * Math.cos(th) + 0.03 * Math.cos(2 * th) + 0.034 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.02 * Math.sin(3 * th + q * 0.023 - a * 4));
     }
+    {
+      // Soften the profile so no pitcher is a ruled cone or cylinder: a slight hip low down, a waist under the mouth
+      // before the rim turns out, and on wingless pitchers the two low ridges where the wings would run.
+      const q = this.seed;
+      const hip = 0.03 + 0.05 * ((q % 13) / 12), hipAt = 0.26 + 0.1 * ((q % 17) / 16);
+      const dh = (a - hipAt) / 0.13, dw = (a - 0.9) / 0.055;
+      r *= 1 + (hip * Math.exp(-dh * dh) - 0.04 * Math.exp(-dw * dw)) * smoothstep(0.06, 0.2, a);
+      if (this.shape.wings <= 0.002) {
+        const th = u * 6.2832;
+        const d1 = (Math.atan2(Math.sin(th - 0.34), Math.cos(th - 0.34))) / 0.13, d2 = (Math.atan2(Math.sin(th + 0.34), Math.cos(th + 0.34))) / 0.13;
+        r *= 1 + 0.02 * (Math.exp(-d1 * d1) + Math.exp(-d2 * d2)) * smoothstep(0.15, 0.4, a) * (1 - smoothstep(0.8, 0.95, a));
+      }
+    }
     if (this.wither > 0) {
       const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
       r *= 1 - w * (0.3 + 0.18 * wobble(u, a, this.seed));

@@ -359,7 +359,7 @@ export class Stage {
   private draw(): void {
     this.renderer.info.reset();
     this.started = true;
-    const lens = this.look.lens !== false;
+    const lens = this.look.lens !== false && !this.autoLensOff;
     if (!lens && this.resScale >= 1) {
       this.renderer.render(this.scene, this.rig.camera);
       return;
@@ -405,7 +405,17 @@ export class Stage {
     const f = this.winN / this.winT;
     this.winT = this.winN = 0;
     if (f < 50) { this.slowT++; this.fastT = 0; } else { this.slowT = 0; if (f > 57) this.fastT += 2; }
-    if (this.slowT >= 2 && this.resScale > 0.6) {
+    if (this.slowT >= 2 && this.resScale <= 0.6 && !this.autoLensOff && this.look.lens !== false) {
+      // last resort, after resolution: drop the lens pass
+      this.autoLensOff = true;
+      if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
+      this.wentUp = false;
+      this.slowT = this.fastT = 0;
+    } else if (this.fastT >= this.retry && this.resScale >= 1 && this.autoLensOff) {
+      this.autoLensOff = false;
+      this.wentUp = true;
+      this.slowT = this.fastT = 0;
+    } else if (this.slowT >= 2 && this.resScale > 0.6) {
       this.resScale = Math.max(0.6, Math.round((this.resScale - 0.1) * 10) / 10);
       if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
       this.wentUp = false;
@@ -416,6 +426,8 @@ export class Stage {
       this.slowT = this.fastT = 0;
     }
   }
+  /** true while adaptive quality has switched the lens pass off */
+  autoLensOff = false;
   private winT = 0;
   private winN = 0;
   private wentUp = false;
