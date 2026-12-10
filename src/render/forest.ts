@@ -25,12 +25,23 @@ export interface Forest {
 }
 
 const V = (x = 0, y = 0, z = 0): THREE.Vector3 => new THREE.Vector3(x, y, z);
+// Smooth noise read from a small tiling texture: one lookup instead of the arithmetic it would otherwise take per pixel.
 const NOISE = /* glsl */ `
-float fh(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float fn(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(fh(i), fh(i + vec3(1,0,0)), f.x), mix(fh(i + vec3(0,1,0)), fh(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(fh(i + vec3(0,0,1)), fh(i + vec3(1,0,1)), f.x), mix(fh(i + vec3(0,1,1)), fh(i + vec3(1,1,1)), f.x), f.y), f.z); }
+uniform sampler2D uNoise;
+float fn(vec3 x) { return texture2D(uNoise, (x.xz + x.y * vec2(0.37, 0.61) + 0.5) / 256.0).r; }
 `;
+const noiseU = { value: null as THREE.Texture | null };
+function noiseTexture(): THREE.Texture {
+  const N = 256, px = new Uint8Array(N * N * 4), r = new Rng(4711);
+  for (let i = 0; i < px.length; i++) px[i] = Math.floor(r.next() * 256);
+  const t = new THREE.DataTexture(px, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
 
 const wind = { uTime: { value: 0 }, uWind: { value: 1 } };
 
@@ -64,6 +75,7 @@ function sway(mat: THREE.Material, amp: number, speed: number): void {
 /** Moss creeping over a textured surface: thickest on what faces the sky, patchy elsewhere. Also wind-free. */
 function mossy(mat: THREE.MeshStandardMaterial, amount: number, scale: number): void {
   mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uNoise = noiseU;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWP; varying vec3 vWN;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = normalize(mat3(modelMatrix) * normal);');
@@ -252,6 +264,7 @@ const place = (p: THREE.Vector3, yaw: number, s: number, tilt = 0, tiltYaw = 0, 
 export function buildForest(): Forest {
   const group = new THREE.Group();
   const rng = new Rng(90210);
+  noiseU.value = noiseTexture();
   const sky: BackdropUniforms = { uTop: { value: new THREE.Color(0xdfe6e4) }, uHorizon: { value: new THREE.Color(0xb9c6c2) } };
 
   // the cloud itself: nothing but soft light, brighter overhead
@@ -298,6 +311,7 @@ void main() { gl_FragColor = vec4(mix(uHorizon, uTop, smoothstep(0.0, 0.8, norma
     // The photograph is leaf litter with moss in patches. Here the moss wins: thick sphagnum round the plant, thinning
     // into litter and peat further out. A second, finer reading of the same photograph keeps it crisp close up.
     mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uNoise = noiseU;
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = transformed;');
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>\nvarying vec3 vWP;${NOISE}`)
@@ -340,7 +354,7 @@ void main() { gl_FragColor = vec4(mix(uHorizon, uTop, smoothstep(0.0, 0.8, norma
       f.tri(sd.clone().multiplyScalar(-0.16), sd.clone().multiplyScalar(0.16), d, 0, 0, 1);
     }
     const items: { m: THREE.Matrix4; c: THREE.Color }[] = [];
-    for (let i = 0; i < 14000; i++) {
+    for (let i = 0; i < 7000; i++) {
       const [x, z] = polar(0.01, 1.2);
       if (rng.next() < Math.hypot(x, z) / 1.25) continue;
       items.push({ m: place(onGround(x, z, 0.001), rng.range(0, 6.3), rng.range(0.006, 0.013), rng.range(0, 0.4), rng.range(0, 6.3)), c: green(0.17, 0.26, 0.6, 0.07, 0.17) });
