@@ -101,8 +101,8 @@ export class Game {
     // ?demo=1&seed=7&day=90&hour=14 shows a pre-grown plant without touching the saved game (used for screenshots)
     const q = new URLSearchParams(location.search);
     this.demo = q.has('demo');
-    if (this.demo) this.stage.adaptive = false;
     if (q.get('lens') === '0') this.stage.look.lens = false;
+    if (q.get('reduced') === '1') this.stage.look.reduced = true;
     const saved = this.demo ? null : this.load();
     if (this.demo) {
       this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);

@@ -25,6 +25,8 @@ export interface LookSettings {
   hour: number | null;
   /** depth of field, contact shading and vignette (one extra full-screen pass) */
   lens?: boolean;
+  /** true = draw at reduced quality (fewer pixels, smaller shadow map) for a slow device; off by default */
+  reduced?: boolean;
 }
 export const DEFAULT_LOOK: LookSettings = { lightAz: -58, lightEl: 50, wind: 1, hour: null };
 
@@ -179,14 +181,10 @@ export class Stage {
   private postScene = new THREE.Scene();
   private postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private postMat: THREE.ShaderMaterial;
-  // adaptive resolution
-  /** false in demo mode, so screenshots are always full resolution */
-  adaptive = true;
-  /** current fraction of the full pixel ratio, 0.6..1 */
-  resScale = 1;
-  private slowT = 0;
-  private fastT = 0;
-  private retry = 10;
+  /** Fraction of the full resolution being drawn: 1 unless the user has ticked "Reduce quality". Never changed automatically. */
+  get resScale(): number {
+    return this.look.reduced ? 0.6 : 1;
+  }
   private lastW = 0;
   private lastH = 0;
   private started = false;
@@ -279,9 +277,6 @@ export class Stage {
     this.lastW = w;
     this.lastH = h;
     this.renderer.setSize(w, h, false);
-    // A large desktop canvas has several times the pixels of a phone. Start it at about 3.3 megapixels; if the machine
-    // has headroom the adaptive resolution raises it from there.
-    if (this.adaptive) this.resScale = Math.min(this.resScale, Math.max(this.minScale(), Math.round(Math.sqrt(3.3e6 / this.fullPixels()) * 20) / 20));
     this.rig.resize(w, h);
     if (this.started) this.draw();
   }
@@ -430,15 +425,21 @@ export class Stage {
     for (const s of this.plant.spots.values()) if (viewTime > s.pitcher.openAt && viewTime < s.pitcher.dieAt) hover.push(new THREE.Vector3(...s.anchors.mouth));
     this.life.update(dt, this.time, hover, this.daylight);
     this.draw();
-    this.adapt(real);
   }
 
   /** Render the scene, through the lens pass when it is on. */
   private draw(): void {
     this.renderer.info.reset();
     this.started = true;
-    const lens = this.look.lens !== false && !this.autoLensOff;
-    // Adaptive resolution changes only this off-screen buffer, never the canvas: the last pass stretches it to fit.
+    const lens = this.look.lens !== false;
+    // quality is whatever the user chose and nothing here ever changes it by itself: full by default
+    const shadowSize = this.look.reduced ? 2048 : 4096;
+    if (this.key.shadow.mapSize.x !== shadowSize) {
+      this.key.shadow.mapSize.set(shadowSize, shadowSize);
+      this.key.shadow.map?.dispose();
+      this.key.shadow.map = null;
+    }
+    // Reduced quality changes only this off-screen buffer, never the canvas: the last pass stretches it to fit.
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     size.set(Math.max(2, Math.round(size.x * this.resScale)), Math.max(2, Math.round(size.y * this.resScale)));
     if (!this.rt) {
@@ -465,69 +466,7 @@ export class Stage {
     this.renderer.render(this.postScene, this.postCam);
   }
 
-  /**
-   * Adaptive resolution: when the frame rate stays under target the picture is rendered at fewer pixels (never less
-   * than 60 % of full on a phone, lower on a large desktop canvas) and stretched; when it has run at full speed for a while it tries one step back up, waiting
-   * longer each time a step up did not hold. Nothing else is ever reduced: no motion, no geometry, no effects.
-   */
-  private adapt(dt: number): void {
-    // (a gap of over a second is the tab having been away, not a slow frame)
-    if (!this.adaptive || dt <= 0 || dt > 1 || document.hidden) return;
-    // judged on two-second averages, never on single frames: one slow frame while zooming must not change anything
-    this.winT += dt;
-    this.winN++;
-    if (this.winT < 2) return;
-    const f = this.winN / this.winT;
-    this.winT = this.winN = 0;
-    // the target is 30 frames a second: below that quality gives way, and it is only raised again with clear headroom
-    // (a frame rate far under target counts double and takes a double step, so a slow machine is not left waiting)
-    const crawl = f < 18;
-    if (f < 28) { this.slowT += crawl ? 2 : 1; this.fastT = 0; } else { this.slowT = 0; if (f > 40) this.fastT += 2; }
-    const floor = this.minScale();
-    const down = (): void => {
-      if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
-      this.wentUp = false;
-      this.slowT = this.fastT = 0;
-    };
-    if (this.slowT >= 2 && this.resScale > floor) {
-      this.resScale = Math.max(floor, Math.round((this.resScale - (crawl ? 0.2 : 0.1)) * 20) / 20);
-      down();
-    } else if (this.slowT >= 2 && !this.autoLensOff && this.look.lens !== false) {
-      // after resolution: drop the lens pass
-      this.autoLensOff = true;
-      down();
-    } else if (this.slowT >= 2 && this.samples > 0) {
-      // last resort: the smoothing of edges
-      this.samples = 0;
-      this.rt?.dispose();
-      this.rt = null;
-      down();
-    } else if (this.fastT >= this.retry && this.samples === 0) {
-      this.samples = 4;
-      this.rt?.dispose();
-      this.rt = null;
-      this.wentUp = true;
-      this.slowT = this.fastT = 0;
-    } else if (this.fastT >= this.retry && this.autoLensOff) {
-      this.autoLensOff = false;
-      this.wentUp = true;
-      this.slowT = this.fastT = 0;
-    } else if (this.fastT >= this.retry && this.resScale < 1) {
-      this.resScale = Math.min(1, Math.round((this.resScale + 0.1) * 20) / 20);
-      this.wentUp = true;
-      this.slowT = this.fastT = 0;
-    }
-  }
-  /** Pixels in the canvas at full resolution. */
-  private fullPixels(): number {
-    const s = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    return Math.max(1, s.x * s.y);
-  }
-  /** The lowest resolution allowed: 60 % on a phone-sized canvas, lower on a large one, never under about 0.9 megapixels. */
-  private minScale(): number {
-    return Math.min(0.6, Math.max(0.35, Math.round(Math.sqrt(0.9e6 / this.fullPixels()) * 20) / 20));
-  }
-  private samples = 4;
+  private readonly samples = 4;
   /** Name of the graphics processor as the browser reports it, and whether it is a software one. */
   readonly gpu: string;
   readonly softwareGpu: boolean;
@@ -535,11 +474,6 @@ export class Stage {
   renderSize(): [number, number] {
     return this.rt ? [this.rt.width, this.rt.height] : [0, 0];
   }
-  /** true while adaptive quality has switched the lens pass off */
-  autoLensOff = false;
-  private winT = 0;
-  private winN = 0;
-  private wentUp = false;
 
   /** Pitcher under a screen point, or null. Tests rays against each pitcher's body spheres. */
   pick(clientX: number, clientY: number, t: number): number | null {

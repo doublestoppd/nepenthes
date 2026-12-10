@@ -91,6 +91,11 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
           <input type="checkbox" checked={s.look.lens !== false} onChange={(e) => game.setLook({ lens: e.target.checked })} />
         </label>
         <label className="row">
+          <span>Reduce quality (for a slow device)</span>
+          <input type="checkbox" checked={s.look.reduced === true} onChange={(e) => game.setLook({ reduced: e.target.checked })} />
+        </label>
+        <p className="hint">Off: always full resolution and full shadows, at whatever frame rate the device manages. On: 60% resolution and a smaller shadow map. Nothing is lowered automatically.</p>
+        <label className="row">
           <span>Time of day</span>
           <input type="range" min={0} max={24} step={0.25} value={s.look.hour ?? s.hour} onChange={(e) => game.setLook({ hour: Number(e.target.value) })} />
           <output>{String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')}</output>
