@@ -114,7 +114,8 @@ export function leafHalfWidth(shape: LeafShape, t: number, pose: LeafPose): numb
     // the blade narrows gradually into the petiole rather than flaring from it
     const blade = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, ex))), mix(1.7, 0.72, smoothstep(0, 0.5, u)));
     // an acute tip that runs out along the midrib instead of ending bluntly
-    w = pw * (1 - smoothstep(0, 0.6, u)) + blade * (1 - 0.8 * smoothstep(0.66, 1, u));
+    // (a leaf still unfolding has a blunter tip: the point is drawn out only as the blade fills)
+    w = pw * (1 - smoothstep(0, 0.6, u)) + blade * (1 - 0.8 * smoothstep(0.25, 0.95, g) * smoothstep(0.66, 1, u));
   }
   // at the stem the wings start from nothing, so the leaf joins by its round midrib rather than as a flat sheet
   const rise = smoothstep(0, 0.1, t);

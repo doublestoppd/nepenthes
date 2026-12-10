@@ -132,7 +132,10 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   const gs = mix(0.3, 1, lp.grow) * mix(0.12, 1, smoothstep(0, 0.12, lp.grow));
   const rs = mix(0.55, 1, tg);
   // no jump in thickness at the leaf tip when the tendril starts
-  const rTip = td ? td.r0 * mix(Math.min(gs, 0.62), rs, smoothstep(0, 0.2, tg)) : leaf.shape.tipRadius * gs;
+  // (and in a leaf still unfolding the strand is finer yet toward the tip, or it would outrun the narrow young blade
+  // and stand out of it as a spike)
+  const fine = mix(0.45, 1, smoothstep(0.2, 0.8, lp.grow));
+  const rTip = td ? td.r0 * mix(Math.min(gs, 0.62) * fine, rs, smoothstep(0, 0.2, tg)) : leaf.shape.tipRadius * gs * fine;
   // radius of the stem at this node (the leaf's clasp width was derived from it): the strand is never thicker than the stem it grows from
   const nodeR = leaf.shape.clasp / 2.6;
   const rBase = Math.max(rTip, Math.min(0.0029, leaf.shape.width * 0.04, nodeR * 0.48) * gs);
@@ -169,7 +172,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     // a couple of midrib-widths long, so nothing is added or swapped when it sets off.
     let full = 0;
     for (let i = 1; i < td.pts.length; i++) full += dist(td.pts[i - 1]!, td.pts[i]!);
-    const sc = Math.max(tg, (2.2 * rTip) / Math.max(1e-6, full));
+    // (before it lengthens that point is a blunt, rounded nub no longer than it is thick, not a needle)
+    const bud = 1 - smoothstep(0, 0.07, tg);
+    const sc = Math.max(tg, (mix(2.2, 1.1, bud) * rTip) / Math.max(1e-6, full));
     const ctrl: Vec3[] = td.pts.map((q) => [a.tip[0] + (q[0] - T[0]) * sc, a.tip[1] + (q[1] - T[1]) * sc, a.tip[2] + (q[2] - T[2]) * sc]);
     const path = smoothPath(ctrl, td.coiled ? 2 : 3);
     const n = path.length;
@@ -232,7 +237,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       pts.push(path[k]!);
       // slender for most of its length, swelling into the base of the pitcher
       const full = mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) * mix(0.25, 1, settle) : u) * rs * (1 - 0.62 * taper * smoothstep(0.78, 1, u));
-      radii.push(mix(rTip, full, smoothstep(0, 0.15, u)) * (1 - 0.8 * young * u) * mix(1, slim, u));
+      radii.push(mix(rTip, full, smoothstep(0, 0.15, u)) * mix(1 - 0.8 * young * u, Math.sqrt(Math.max(0.08, 1 - u * u)), bud) * mix(1, slim, u));
       const w = mix(tipW, endW, u * u * (3 - 2 * u));
       sway.push(coilGrip ? w * (1 - 0.85 * Math.pow(Math.sin(Math.PI * u), 2)) : w);
       tint.push(mix(0.3, 1, smoothstep(0, 0.3, u)));
