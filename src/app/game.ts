@@ -1,12 +1,13 @@
 // Game glue: owns the plant state, time, care actions, saving and the stage.
 import * as THREE from 'three';
-import { DRAIN_DAYS, mist as mistCare, mood, water as waterCare } from '../engine/care';
-import { advance, createPlant, feedPitcher, findPitcher, livePitchers, plantStage } from '../engine/grow';
+import { DRAIN_DAYS, mood } from '../engine/care';
+import { advance, createPlant, findPitcher, livePitchers, plantStage } from '../engine/grow';
 import { FEED_INTERVAL_DAYS, canFeed, pitcherStage } from '../engine/timeline';
 import { THEMES } from '../geom/look';
 import { hash2 } from '../core/rng';
 import { type GrowthParams, type PlantState, DEFAULT_PARAMS } from '../engine/types';
 import { type LookSettings, DEFAULT_LOOK, Stage } from '../render/stage';
+import { Sim } from './sim';
 import { Sound } from './sound';
 
 const SAVE_KEY = 'nepenthes.save.v1';
@@ -14,6 +15,11 @@ const SAVE_KEY = 'nepenthes.save.v1';
 /** Plant days per real second. At 1x a day lasts 40 s, so a full watering lasts about five minutes. */
 export const SPEEDS = [0.025, 0.1, 0.5];
 export const SPEED_LABELS = ['1×', '4×', '20×'];
+/**
+ * Real seconds the growth engine is kept ahead of what is shown. The engine runs in the background and reports back a
+ * frame or more later; the picture follows its own steady clock a little behind, so a late report never shows.
+ */
+const LEAD_S = 0.12;
 
 export interface SelectedInfo {
   id: number;
@@ -79,6 +85,9 @@ export class Game {
   readonly stage: Stage;
   readonly sound = new Sound();
   plant: PlantState;
+  readonly sim: Sim;
+  /** the moment of the plant's life being shown: a steady clock, never ahead of what the engine has grown */
+  private clock = 0;
   playing = false;
   speedIdx = 1;
   selected: number | null = null;
@@ -121,6 +130,11 @@ export class Game {
       this.plant = createPlant(Math.floor(Math.random() * 999999) + 1);
       this.welcome = true;
     }
+    // ?worker=0 keeps everything on the main thread (for comparison)
+    this.sim = new Sim(q.get('worker') !== '0');
+    this.sim.setPlant(this.plant);
+    this.stage.plant.remote = this.sim;
+    this.clock = this.plant.time;
     this.stage.setPlantBounds(this.plant, this.plant.time);
     this.stage.rig.frameAll(true);
     if (this.demo && q.has('zoom')) {
@@ -144,6 +158,7 @@ export class Game {
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onHide);
     this.sound.dispose();
+    this.sim.dispose();
   }
   private onResize = (): void => this.stage.resize();
   private onHide = (): void => this.save();
@@ -164,19 +179,24 @@ export class Game {
     this.raf = requestAnimationFrame(this.tick);
     const dt = Math.min(0.1, this.last ? (ms - this.last) / 1000 : 0.016);
     this.last = ms;
-    let viewT = this.plant.time;
+    // The clock runs on while growing, and on to the engine's time after a pause, so nothing grown stays unseen.
+    const rate = SPEEDS[this.speedIdx]!;
+    if (this.playing && this.replayT === null) {
+      const [x, y, z] = this.stage.growLightDir();
+      this.sim.advanceTo(this.clock + (dt + LEAD_S) * rate, [x, y, z]);
+    }
+    if (this.playing || this.clock < this.plant.time) this.clock = Math.min(this.plant.time, this.clock + dt * rate);
+    // (the engine is never meant to be far ahead; if it is, show where it has got to rather than creep after it)
+    if (this.plant.time - this.clock > 1) this.clock = this.plant.time;
+    let viewT = this.clock;
     if (this.replayT !== null) {
       this.replayT += dt * this.replayRate;
-      if (this.replayT >= this.plant.time) {
+      if (this.replayT >= this.clock) {
         this.replayT = null;
         this.stage.plant.steps = 3000;
         this.sound.chime();
         this.emit();
       } else viewT = this.replayT;
-    } else if (this.playing) {
-      const [x, y, z] = this.stage.growLightDir();
-      advance(this.plant, dt * SPEEDS[this.speedIdx]!, { lightDir: [x, y, z] });
-      viewT = this.plant.time;
     }
     this.stage.setPlantBounds(this.plant, viewT);
     if (this.follow && this.stage.rig.isWide() === false) this.stage.rig.frameAll();
@@ -195,13 +215,13 @@ export class Game {
     }
     if (this.sinceSave > 6) {
       this.sinceSave = 0;
-      this.save();
+      this.saveSoon();
     }
   };
 
   // ------------------------------------------------------------ snapshot
   private makeSnapshot(): Snapshot {
-    const st = this.plant, t = this.replayT ?? st.time;
+    const st = this.plant, t = this.replayT ?? this.clock;
     const info = this.stage.info();
     let sel: SelectedInfo | null = null;
     if (this.selected !== null) {
@@ -270,7 +290,7 @@ export class Game {
   // ------------------------------------------------------------ actions
   private tap(x: number, y: number): void {
     if (this.replayT !== null) return;
-    const id = this.stage.pick(x, y, this.plant.time);
+    const id = this.stage.pick(x, y, this.clock);
     if (id !== this.selected) this.sound.click();
     this.selected = id;
     this.emit();
@@ -290,6 +310,8 @@ export class Game {
     const carefree = this.plant.care.carefree;
     this.plant = createPlant(s, params);
     if (carefree) this.plant.care.carefree = true;
+    this.sim.setPlant(this.plant);
+    this.clock = 0;
     this.selected = null;
     this.replayT = null;
     this.follow = true;
@@ -310,13 +332,13 @@ export class Game {
   }
   water(): void {
     if (this.plant.care.water > 0.92) return this.say('The soil is already wet');
-    waterCare(this.plant.care);
+    this.sim.op({ kind: 'water' });
     this.sound.water();
     this.say('Watered');
   }
   mist(): void {
     if (this.plant.care.mist > 0.92) return this.say('The air is already humid');
-    mistCare(this.plant.care);
+    this.sim.op({ kind: 'mist' });
     this.stage.wet = 1;
     this.sound.mist();
     this.say('Misted');
@@ -346,7 +368,10 @@ export class Game {
     this.sound.feed();
     const tid = target;
     this.stage.life.dive(new THREE.Vector3(...spot.anchors.mouth), new THREE.Vector3(...spot.anchors.throat), () => {
-      if (feedPitcher(this.plant, tid)) this.say(`${f.pitcher.name} caught an insect`);
+      const now = findPitcher(this.plant, tid);
+      if (!now || !canFeed(now.pitcher, this.plant.time)) return;
+      this.sim.op({ kind: 'feed', id: tid });
+      this.say(`${f.pitcher.name} caught an insect`);
     });
   }
   select(id: number | null): void {
@@ -373,10 +398,10 @@ export class Game {
       this.stage.plant.steps = 3000;
       return this.emit();
     }
-    if (this.plant.time < 2) return this.say('Nothing to replay yet — let it grow first');
+    if (this.clock < 2) return this.say('Nothing to replay yet — let it grow first');
     this.selected = null;
     this.replayT = 0;
-    this.replayRate = this.plant.time / Math.min(40, Math.max(10, this.plant.time / 5));
+    this.replayRate = this.clock / Math.min(40, Math.max(10, this.clock / 5));
     this.stage.plant.steps = 400;
     this.follow = true;
     this.emit();
@@ -409,12 +434,12 @@ export class Game {
     this.emit();
   }
   setParam<K extends keyof GrowthParams>(k: K, v: number): void {
-    this.plant.params = { ...this.plant.params, [k]: v };
+    this.sim.op({ kind: 'params', params: { ...this.plant.params, [k]: v } });
     this.emit();
   }
   /** Switch the need for watering, misting and feeding on or off. */
   setCarefree(on: boolean): void {
-    this.plant.care.carefree = on;
+    this.sim.op({ kind: 'carefree', on });
     this.say(on ? 'Care-free: the plant looks after itself' : 'Care matters again');
     this.save();
     this.emit();
@@ -424,7 +449,7 @@ export class Game {
     this.emit();
   }
   resetAdvanced(): void {
-    this.plant.params = { ...DEFAULT_PARAMS };
+    this.sim.op({ kind: 'params', params: { ...DEFAULT_PARAMS } });
     this.stage.look = { ...DEFAULT_LOOK };
     this.emit();
   }
@@ -438,6 +463,18 @@ export class Game {
     } catch {
       /* storage full or unavailable: the game still runs */
     }
+  }
+  /** The regular save while the game runs: the plant is turned into text off the main thread, so no frame waits. */
+  private saveSoon(): void {
+    if (this.welcome || this.demo) return;
+    const rest = { v: 1, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
+    this.sim.serialise((plant) => {
+      try {
+        localStorage.setItem(SAVE_KEY, `{"plant":${plant},${JSON.stringify(rest).slice(1)}`);
+      } catch {
+        /* storage full or unavailable: the game still runs */
+      }
+    });
   }
   private load(): SaveFile | null {
     try {

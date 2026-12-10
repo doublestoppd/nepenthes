@@ -1,0 +1,53 @@
+// Click-test of the game actions with the engine in a worker: node tools/simui.cjs [outPng]
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => console.log('ERR', e.message));
+  p.on('console', (m) => { if (m.type() === 'error') console.log('console', m.text()); });
+  const S = () => p.evaluate(() => { const g = window.game, s = g.getSnapshot(), st = g.plant; return { day: +st.time.toFixed(2), clock: +g.clock.toFixed(2), water: +s.water.toFixed(2), mist: +s.mist.toFixed(2), food: +s.food.toFixed(2), pitchers: s.pitchers, organs: s.organs, playing: s.playing, replaying: s.replaying, threaded: g.sim.threaded, fed: st.fedCount, seed: st.seed, toast: s.toast }; });
+  await p.goto('http://localhost:5173/');
+  await p.waitForFunction('window.__ready', null, { timeout: 60000 });
+  await p.getByText('Watch it grow').click();
+  await p.waitForTimeout(12000);
+  console.log('grown   ', JSON.stringify(await S()));
+  // jump ahead by growing in the worker directly, to get pitchers to feed
+  await p.evaluate(() => { const g = window.game; g.setCarefree(true); for (let i = 0; i < 45; i++) g.sim.advanceTo(g.plant.time + g.sim.inFlight + 1, [0, 0.6, 0.8]); });
+  await p.waitForFunction(() => window.game.plant.time > 44, null, { timeout: 60000 });
+  await p.waitForTimeout(3000);
+  console.log('day 45  ', JSON.stringify(await S()));
+  await p.getByText('Water', { exact: true }).click();
+  await p.getByText('Mist', { exact: true }).click();
+  await p.waitForTimeout(1500);
+  console.log('watered ', JSON.stringify(await S()));
+  await p.getByText('Feed', { exact: true }).click();
+  await p.waitForTimeout(6000);
+  console.log('fed     ', JSON.stringify(await S()));
+  await p.getByText('Grow', { exact: true }).click().catch(() => p.getByText('Pause', { exact: true }).click());
+  await p.waitForTimeout(1500);
+  const a = await S();
+  await p.waitForTimeout(1500);
+  const c = await S();
+  console.log('paused  ', JSON.stringify(c), 'still:', a.day === c.day && c.clock === c.day);
+  await p.screenshot({ path: process.argv[2] });
+  // leave the page (saves), come back
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await p.reload();
+  await p.waitForFunction('window.__ready', null, { timeout: 60000 });
+  await p.waitForTimeout(2500);
+  const r = await S();
+  console.log('reloaded', JSON.stringify(r), 'same plant:', r.seed === c.seed && Math.abs(r.day - c.day) < 0.01 && r.fed === c.fed);
+  await p.getByText('Replay', { exact: true }).click();
+  await p.waitForTimeout(4000);
+  console.log('replay  ', JSON.stringify(await S()));
+  await p.evaluate(() => window.game.replay());
+  await p.waitForTimeout(600);
+  await p.getByText('New plant', { exact: true }).click();
+  await p.waitForTimeout(500);
+  const yes = p.getByRole('button', { name: /sow|yes|new/i }).last();
+  await yes.click().catch((e) => console.log('confirm?', e.message.split('\n')[0]));
+  await p.waitForTimeout(2500);
+  console.log('new     ', JSON.stringify(await S()));
+  await b.close();
+})();

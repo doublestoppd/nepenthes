@@ -23,6 +23,30 @@ interface Unit {
   inStatic: boolean;
   seen: number;
   an?: LeafUnitAnchors;
+  /** frame a rebuild was asked for from the background builder, 0 when none is outstanding */
+  asked: number;
+}
+
+/** A mesh rebuilt in the background, handed back to the view. */
+export interface BuiltUnit {
+  key: string;
+  sig: string;
+  found: boolean;
+  solid: MeshData | null;
+  sheet: MeshData | null;
+  an?: LeafUnitAnchors;
+}
+/**
+ * Builds the meshes of growing organs off the main thread. When one is set, the view only asks and uploads; with none,
+ * it builds them itself within a time budget.
+ */
+export interface BackgroundBuilder {
+  /** changes on every new plant */
+  readonly gen: number;
+  /** false when the builder has had to fall back to the main thread: the view then builds for itself, within its budget */
+  readonly threaded: boolean;
+  readonly rooms: Map<number, SwayRoom>;
+  build(t: number, reqs: { key: string; sig: string }[], built: (r: BuiltUnit[]) => void): void;
 }
 
 export interface PitcherSpot {
@@ -129,6 +153,10 @@ export class PlantView {
   get themeShuffle(): number { return this.shuffle; }
   set themeShuffle(v: number) { this.shuffle = v; this.lookT = -1e9; }
   private plantRef: PlantState | null = null;
+  /** set by the game when a background builder is available */
+  remote: BackgroundBuilder | null = null;
+  private inbox: BuiltUnit[] = [];
+  private inboxGen = -1;
   /** free space round each leaf and pitcher, re-measured whenever the plant gains an organ */
   private rooms = new Map<number, SwayRoom>();
   private roomsKey = -1;
@@ -136,7 +164,8 @@ export class PlantView {
   steps = 3000;
   /** CPU time a frame may spend rebuilding growing organs before they start taking turns */
   budgetMs = 5;
-  stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0 };
+  /** waiting = growing organs left for a later frame; lag = frames the longest-waiting one is behind */
+  stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0, waiting: 0, lag: 0 };
 
   constructor() {
     this.mats = createPlantMaterials(this.look);
@@ -192,10 +221,19 @@ export class PlantView {
       this.reset();
     }
     this.frame++;
-    if (st.nextId !== this.roomsKey) {
+    const remote = this.remote?.threaded ? this.remote : null;
+    if (remote) this.rooms = remote.rooms;
+    else if (st.nextId !== this.roomsKey) {
       this.roomsKey = st.nextId;
       this.rooms = swayRoom(st);
     }
+    // A jump in time (a replay starting, a loaded game) is brought up to date here and now, in one go. Otherwise, with
+    // a background builder, organs that are changing shape are rebuilt there: every one of them for the same moment,
+    // so they move together, and however many there are the frame does not wait for them.
+    const jump = Math.abs(t - this.lastT) > 0.75;
+    this.lastT = t;
+    const bg = remote && !jump ? remote : null;
+    const asks: { key: string; sig: string }[] = [];
     let rebuilt = 0, dynDirty = false, membershipChanged = false;
     const t0 = performance.now();
     this.spots.clear();
@@ -212,23 +250,54 @@ export class PlantView {
       if (u.inStatic) membershipChanged = true;
       else dynDirty = true;
     };
+    // meshes that came back from the background builder since the last frame
+    if (this.inbox.length) {
+      if (remote && this.inboxGen === remote.gen) {
+        for (const r of this.inbox) {
+          const u = this.units.get(r.key);
+          if (!u) continue;
+          u.asked = 0;
+          if (!r.found) continue;
+          u.built = this.frame;
+          u.solid = r.solid;
+          u.sheet = r.sheet;
+          u.sig = r.sig;
+          if (r.an) u.an = r.an;
+          rebuilt++;
+          if (u.inStatic) membershipChanged = true;
+          else dynDirty = true;
+        }
+      }
+      this.inbox = [];
+    }
     const spotLeaves: [LeafOrgan, Unit][] = [];
     const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
       let u = this.units.get(key);
       if (!u) {
-        u = { built: -9, sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0 };
+        u = { built: -9, sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0, asked: 0 };
         this.units.set(key, u);
         membershipChanged = true;
       }
       u.seen = this.frame;
       if (u.sig !== sig) {
-        // A new organ, or one that has just finished changing, is built at once. One that is still growing joins the
-        // queue below, so a dozen organs growing together take turns instead of all landing in the same frame.
-        if (u.sig === '' || settled) rebuild(u, sig, build);
-        else queue.push({ u, sig, build });
+        // (an answer that has not come after a second and a half is taken as lost, and the organ is built here)
+        const lost = u.asked > 0 && this.frame - u.asked > 90;
+        if (bg && !lost) {
+          if (!u.asked) {
+            u.asked = this.frame;
+            asks.push({ key, sig });
+          }
+        } else if (u.sig === '' || settled || lost) {
+          // Without a background builder: a new organ, or one that has just finished changing, is built at once. One
+          // that is still growing joins the queue below, so a dozen organs growing together take turns.
+          u.asked = 0;
+          rebuild(u, sig, build);
+        } else queue.push({ u, sig, build });
       }
-      if (u.settled !== settled) {
-        u.settled = settled;
+      // an organ counts as settled once the mesh it shows is its final one
+      const done = settled && u.sig === sig;
+      if (u.settled !== done) {
+        u.settled = done;
         membershipChanged = true;
       }
     };
@@ -257,13 +326,22 @@ export class PlantView {
     // Growing organs are rebuilt within a few milliseconds a frame, the one that has waited longest first. Each is a
     // frame or a few behind at worst when many grow at once at top speed; the sway never waits, it is in the shader.
     // (a jump in time, as when a replay starts, is brought up to date in one go)
-    const jump = Math.abs(t - this.lastT) > 0.75;
-    this.lastT = t;
-    queue.sort((x, y) => x.u.built - y.u.built);
-    for (let i = 0; i < queue.length; i++) {
-      if (i > 0 && !jump && performance.now() - t0 > this.budgetMs) break;
-      rebuild(queue[i]!.u, queue[i]!.sig, queue[i]!.build);
+    if (bg && asks.length) {
+      const gen = bg.gen;
+      bg.build(t, asks, (r) => {
+        if (this.inboxGen !== gen) this.inbox = [];
+        this.inboxGen = gen;
+        for (const x of r) this.inbox.push(x);
+      });
     }
+    queue.sort((x, y) => x.u.built - y.u.built);
+    let done = 0;
+    for (; done < queue.length; done++) {
+      if (done > 0 && !jump && performance.now() - t0 > this.budgetMs) break;
+      rebuild(queue[done]!.u, queue[done]!.sig, queue[done]!.build);
+    }
+    this.stats.waiting = queue.length - done + asks.length;
+    this.stats.lag = done < queue.length ? this.frame - queue[done]!.u.built : 0;
     for (const [leaf, u] of spotLeaves) {
       const p = leaf.tendril!.pitcher!, an = u.an;
       if (an?.pitcher && an.pitcherBase) this.spots.set(p.id, { pitcher: p, leaf, base: an.pitcherBase, anchors: an.pitcher });
