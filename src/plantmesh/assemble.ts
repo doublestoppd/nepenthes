@@ -41,6 +41,59 @@ export function pitcherFrameAt(leaf: LeafOrgan, t: number): { frame: Frame; tip:
 }
 
 /** Leaf blade (sheet) with its tendril and pitcher (solid). */
+/**
+ * Re-trace a polyline, in place, as a curve that never bends tighter than `rMin`: start at the first point heading
+ * along `dir0`, and steer toward the original course a short way ahead, turning no faster than the radius allows.
+ * The ends stay where they were.
+ */
+function relaxBends(path: Vec3[], dir0: Vec3, rMin: number): void {
+  const n = path.length;
+  if (n < 3) return;
+  const cum: number[] = [0];
+  for (let k = 1; k < n; k++) cum.push(cum[k - 1]! + dist(path[k - 1]!, path[k]!));
+  const L = cum[n - 1]!;
+  if (L < 1e-6) return;
+  const src = path.map((q) => q.slice() as Vec3);
+  let seg = 0;
+  const at = (sArc: number): Vec3 => {
+    const sc = Math.min(sArc, L);
+    while (seg < n - 2 && cum[seg + 1]! < sc) seg++;
+    const f = clamp01((sc - cum[seg]!) / Math.max(1e-9, cum[seg + 1]! - cum[seg]!));
+    const A = src[seg]!, B = src[seg + 1]!;
+    return [mix(A[0], B[0], f), mix(A[1], B[1], f), mix(A[2], B[2], f)];
+  };
+  const ds = L / (n - 1), look = rMin, maxAng = ds / rMin;
+  let h = norm(dir0);
+  let P = src[0]!.slice() as Vec3;
+  for (let k = 1; k < n; k++) {
+    const T = at(k * ds + look);
+    let want: Vec3 = sub(T, P);
+    const wl = Math.hypot(want[0], want[1], want[2]);
+    if (wl > 1e-9) {
+      want = [want[0] / wl, want[1] / wl, want[2] / wl];
+      const c = Math.max(-1, Math.min(1, h[0] * want[0] + h[1] * want[1] + h[2] * want[2]));
+      const ang = Math.acos(c);
+      if (ang > 1e-5) {
+        // component of the wanted heading square to the current one; straight back has none, so pick the downward side
+        let side: Vec3 = [want[0] - h[0] * c, want[1] - h[1] * c, want[2] - h[2] * c];
+        if (Math.hypot(side[0], side[1], side[2]) < 1e-4) side = [-h[0] * h[1], 1 - h[1] * h[1] - 1, -h[2] * h[1]];
+        side = norm(side);
+        const turn = Math.min(ang, maxAng);
+        h = norm([h[0] * Math.cos(turn) + side[0] * Math.sin(turn), h[1] * Math.cos(turn) + side[1] * Math.sin(turn), h[2] * Math.cos(turn) + side[2] * Math.sin(turn)]);
+      }
+    }
+    P = [P[0] + h[0] * ds, P[1] + h[1] * ds, P[2] + h[2] * ds];
+    path[k] = P;
+  }
+  // bring the end back to where it belongs, spreading the difference smoothly along the length
+  const E = src[n - 1]!, miss = sub(E, path[n - 1]!);
+  for (let k = 1; k < n; k++) {
+    const u = k / (n - 1), w = u * u * (3 - 2 * u);
+    const q = path[k]!;
+    path[k] = [q[0] + miss[0] * w, q[1] + miss[1] * w, q[2] + miss[2] * w];
+  }
+}
+
 export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: LeafOrgan, t: number): LeafUnitAnchors {
   const lp = leafPose(leaf, t);
   const base = stemSway(leaf.anchor);
@@ -108,6 +161,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
         for (let i = 0; i < 3; i++) o[i] = mix(v * v * S[i]! + 2 * v * u * C[i]! + u * u * E[i]!, o[i]!, settle);
       }
     }
+    // however the course was laid out, a tendril cannot fold on itself: ease any bend tighter than a few times its
+    // own thickness, starting with the turn it makes as it leaves the leaf tip
+    relaxBends(path, a.tipDir, 3.2 * Math.max(td.r0, td.r1) * rs);
     const align = 1 - taper;
     if (p && n > 6 && align > 0) {
       // Arrive along the pitcher's own axis, so the tendril flows into its base instead of meeting it at an angle.
