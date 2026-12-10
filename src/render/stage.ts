@@ -72,10 +72,12 @@ uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uPx;
 uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uBlur; uniform float uTanHalf; uniform float uH; uniform float uLens;
 varying vec2 vUv;
 float viewZ(vec2 uv) { float d = texture2D(tDepth, uv).x; return uNear * uFar / (uFar - d * (uFar - uNear)); }
-// circle of confusion in pixels: nothing within the depth of the plant, growing behind and (less) in front of it
+// Circle of confusion in pixels. Only what lies behind the plant is ever blurred: the plant is half a metre deep, and
+// at a close view a pitcher hanging toward the camera would otherwise fall outside a thin focal band. So nothing in
+// front of the focal plane blurs, and behind it everything stays sharp to the back of the plant.
 float coc(float z) {
-  float band = 0.14 * uFocus + 0.05;
-  float off = max(0.0, abs(z - uFocus) - band);
+  float band = max(0.14 * uFocus + 0.05, 0.3);
+  float off = max(0.0, z - uFocus - band);
   return min(uH * 0.011, uBlur * uH * 0.012 * off / (z * uTanHalf * 2.0 + 0.2));
 }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }

@@ -476,7 +476,7 @@ void plantSurface() {
       // relief you can see: the nerves stand up as low ribs, the wall between them is faintly lumpy, the cells pebble
       // it, and scars are sunk
       float lump = 1.0 - smoothstep(0.1, 0.45, fwidth(P.x * 3.0) + fwidth(P.y * 3.0));
-      gBump = (0.0003 * cellH + 0.00024 * nerve * (0.5 + 1.0 * q1) + 0.00014 * cross_ + 0.0007 * (q1 - 0.5) * lump + 0.0011 * (q0 - 0.5) * lump - 0.00014 * scar) * join;
+      gBump = (0.00013 * smoothstep(0.25, 0.95, cellH) + 0.00024 * nerve * (0.5 + 1.0 * q1) + 0.00014 * cross_ + 0.00012 * (q1 - 0.5) * lump + 0.00012 * (q0 - 0.5) * lump - 0.00014 * scar) * join;
       // the wall is thick and opaque by the tendril and thins to a membrane under the rim; vessels and pigment stop more light
       gThick = mix(2.6, 0.9, smoothstep(0.08, 0.95, a)) * (1.0 + 0.22 * vasc + 0.6 * m * contrast) * (0.9 + 0.2 * q0);
       gTrans = 0.7;
