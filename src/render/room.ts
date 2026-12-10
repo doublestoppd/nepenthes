@@ -4,6 +4,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, potRadiusAt, trellisBars } from '../engine/world';
 import { buildDecor } from './decor';
+import floorDiffUrl from '../assets/floor_diff.jpg?url';
+import floorNorUrl from '../assets/floor_nor.jpg?url';
+import floorArmUrl from '../assets/floor_arm.jpg?url';
+import wallNorUrl from '../assets/wall_nor.jpg?url';
+import wallArmUrl from '../assets/wall_arm.jpg?url';
 
 const W = WORLD;
 const NOISE = 'float th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }\nfloat gH; float gR;\nvec3 bumpN(vec3 N, vec3 vp, float h) { vec3 dpx = dFdx(vp), dpy = dFdy(vp); float dhx = dFdx(h), dhy = dFdy(h); vec3 r1 = cross(dpy, N), r2 = cross(N, dpx); float det = dot(dpx, r1); return normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2)); }';
@@ -178,6 +183,7 @@ float gSun;`,
         /* glsl */ `#include <color_fragment>
 {
   // planks run toward the viewer
+#ifndef USE_MAP
   float pw = 0.14;
   float px = vWPos.x / pw;
   float id = floor(px);
@@ -195,6 +201,7 @@ float gSun;`,
   float gapz = smoothstep(0.0, 0.004, fz) * smoothstep(1.0, 0.996, fz);
   wood *= mix(0.35, 1.0, gapx * gapz);
   diffuseColor.rgb = wood;
+#endif
   // sunlight through the window, projected along the sun direction
   gSun = 0.0;
   if (uSunDir.z < -0.02 && uSunDir.y > 0.02) {
@@ -204,10 +211,35 @@ float gSun;`,
   }
 }`,
       )
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness;')
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse += diffuseColor.rgb * uSunCol * gSun * max(uSunDir.y, 0.0) * 0.32;');
   };
   return m;
+}
+
+/**
+ * Scanned surfaces (Poly Haven, CC0; see src/assets/CREDITS.md): an oak floor and the fine relief of a painted wall.
+ * They arrive after the first frame; until then, or if they never arrive, the floor keeps its drawn planks and the
+ * wall is flat paint.
+ */
+function loadSurfaces(floor: THREE.MeshStandardMaterial, wall: THREE.MeshStandardMaterial, floorSize: [number, number], maxAniso: number): void {
+  const loader = new THREE.TextureLoader();
+  const tex = (url: string, rx: number, ry: number, srgb: boolean, done: (t: THREE.Texture) => void): void => {
+    loader.load(url, (t) => {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.anisotropy = Math.min(4, maxAniso);
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      done(t);
+    });
+  };
+  // the oak scan covers 1.7 m; boards run toward the viewer
+  const fx = floorSize[0] / 1.7, fy = floorSize[1] / 1.7;
+  tex(floorDiffUrl, fx, fy, true, (t) => { floor.map = t; floor.color.setRGB(1.12, 0.98, 0.86); floor.needsUpdate = true; });
+  tex(floorNorUrl, fx, fy, false, (t) => { floor.normalMap = t; floor.normalScale.set(0.8, 0.8); floor.needsUpdate = true; });
+  tex(floorArmUrl, fx, fy, false, (t) => { floor.roughnessMap = t; floor.roughness = 1; floor.needsUpdate = true; });
+  // the wall scan covers 3 m; wall texture coordinates are in metres
+  tex(wallNorUrl, 1 / 3, 1 / 3, false, (t) => { wall.normalMap = t; wall.normalScale.set(0.45, 0.45); wall.needsUpdate = true; });
+  tex(wallArmUrl, 1 / 3, 1 / 3, false, (t) => { wall.roughnessMap = t; wall.roughness = 1; wall.needsUpdate = true; });
 }
 
 export interface RoomUniforms {
@@ -310,7 +342,7 @@ export interface Room {
   lampPos: THREE.Vector3;
 }
 
-export function buildRoom(): Room {
+export function buildRoom(maxAniso = 1): Room {
   const group = new THREE.Group();
   const roomUniforms: RoomUniforms = {
     uSunDir: { value: new THREE.Vector3(0.2, 0.6, -0.8).normalize() },
@@ -322,7 +354,8 @@ export function buildRoom(): Room {
   const hwRoom = W.roomHalfW;
 
   // floor
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(hwRoom * 2, depthFront - W.wallZ), floorMaterial(roomUniforms));
+  const floorMat = floorMaterial(roomUniforms);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(hwRoom * 2, depthFront - W.wallZ), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, W.floorY, (depthFront + W.wallZ) / 2);
   floor.receiveShadow = true;
@@ -349,6 +382,9 @@ export function buildRoom(): Room {
   group.add(wall);
   // side walls and ceiling
   const sideGeo = new THREE.PlaneGeometry(depthFront - W.wallZ, W.ceilingY - W.floorY);
+  // texture coordinates in metres, like the back wall
+  const suv = sideGeo.getAttribute('uv');
+  for (let i = 0; i < suv.count; i++) suv.setXY(i, suv.getX(i) * (depthFront - W.wallZ), suv.getY(i) * (W.ceilingY - W.floorY));
   for (const sx of [-1, 1]) {
     const s = new THREE.Mesh(sideGeo, wallMat);
     s.rotation.y = -sx * Math.PI / 2;
@@ -591,6 +627,7 @@ void main() {
   lamp.add(cord, rose, shade, cap, bulbMesh);
   group.add(lamp);
 
+  loadSurfaces(floorMat, wallMat, [hwRoom * 2, depthFront - W.wallZ], maxAniso);
   const decor = buildDecor(sill + 0.0005, W.wallZ + 0.195);
   group.add(decor.group);
 

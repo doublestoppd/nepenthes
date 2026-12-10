@@ -12,6 +12,8 @@ import { AmbientLife } from './life';
 import { CameraRig } from './cameraRig';
 import { PlantView } from './plantView';
 import { type Room, buildRoom } from './room';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import envUrl from '../assets/room_env.hdr?url';
 
 export interface LookSettings {
   /** key light azimuth (deg, 0 = from the viewer, negative = from the left) and elevation (deg) */
@@ -139,6 +141,8 @@ export class Stage {
   dry = 0;
   private dryNow = 0;
   daylight = 1;
+  /** the photographed environment is brighter than the drawn one it replaces */
+  private envGain = 1;
   hour = 12;
   look: LookSettings = { ...DEFAULT_LOOK };
   fps = 60;
@@ -177,6 +181,18 @@ export class Stage {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(buildEnvScene(), 0.03).texture;
     pmrem.dispose();
+    // A photographed room (Poly Haven "Lebombo", CC0) takes over as the environment once it has loaded: real windows,
+    // walls and floor to reflect. The drawn one above stays if it never arrives.
+    new HDRLoader().load(envUrl, (hdr) => {
+      hdr.mapping = THREE.EquirectangularReflectionMapping;
+      const gen = new THREE.PMREMGenerator(this.renderer);
+      const old = this.scene.environment;
+      this.scene.environment = gen.fromEquirectangular(hdr).texture;
+      this.envGain = 0.55;
+      old?.dispose();
+      hdr.dispose();
+      gen.dispose();
+    });
 
     this.scene.fog = this.fog;
     // if the browser takes the graphics context away (memory pressure on a phone), let it be given back and rebuild
@@ -201,7 +217,7 @@ export class Stage {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
     quad.frustumCulled = false;
     this.postScene.add(quad);
-    this.room = buildRoom();
+    this.room = buildRoom(this.renderer.capabilities.getMaxAnisotropy());
     this.scene.add(this.room.group, this.plant.group, this.life.group);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
     this.key.castShadow = true;
@@ -279,7 +295,7 @@ export class Stage {
     lerpC(C(0x27365c), lerpC(C(0xc4d9ff), C(0xf2c4b0), warm, T), day, this.hemi.color);
     lerpC(C(0x0d0f16), C(0x5b4a3a), day, this.hemi.groundColor);
     this.hemi.intensity = 0.15 - 0.03 * day;
-    this.scene.environmentIntensity = 0.15 + 0.13 * day;
+    this.scene.environmentIntensity = (0.15 + 0.13 * day) * this.envGain;
     this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
