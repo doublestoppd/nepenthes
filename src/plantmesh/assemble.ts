@@ -5,9 +5,9 @@ import { buildFlowerSpike } from '../geom/flower';
 import { buildLeaf, leafMidrib } from '../geom/leaf';
 import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LOOK_ROW_FLOATS } from '../geom/look';
 import { MeshBuilder, Part } from '../geom/mesh';
-import { type PitcherAnchors, PitcherForm, buildPitcher } from '../geom/pitcher';
+import { type PitcherAnchors, PitcherForm, buildPitcher, fluidRange } from '../geom/pitcher';
 import { buildTube, smoothPath } from '../geom/tube';
-import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, leafFade, pitcherEnd, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
+import { axisTip, flowerPose, leafPose, leafSenescence, pitcherFluid, pitcherPose, leafFade, pitcherEnd, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
 import type { Axis, FlowerOrgan, LeafOrgan, PlantState } from '../engine/types';
 import type { SwayRoom } from '../engine/grow';
 
@@ -353,7 +353,7 @@ export function buildFlower(solid: MeshBuilder, sheet: MeshBuilder, axis: Axis, 
 }
 
 /** Write look rows for every organ visible at time t. */
-export function writeLooks(st: PlantState, t: number, setRow: (row: number, floats: Float32Array) => void, themeOf?: (pitcherId: number) => number): void {
+export function writeLooks(st: PlantState, t: number, setRow: (row: number, floats: Float32Array) => void, themeOf?: (pitcherId: number) => number, humidity = st.care.mist): void {
   const buf = new Float32Array(LOOK_ROW_FLOATS);
   const tc = st.genome.tendrilColor;
   for (const axis of st.axes) {
@@ -382,6 +382,14 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
         buf[29] = lin(tc[0]);
         buf[30] = lin(tc[1]);
         buf[31] = lin(tc[2]);
+        // the fluid: how high it stands, the insect in it, the range it moves over (so the wall below the surface
+        // can be shaded as fluid), and how cloudy it has become
+        const fl = pitcherFluid(p, t, humidity), range = fluidRange(p.shape);
+        buf[32] = fl.level;
+        buf[33] = fl.prey;
+        buf[34] = range[0];
+        buf[35] = range[1];
+        buf[36] = fl.murk;
         setRow(p.row, buf);
       }
     }

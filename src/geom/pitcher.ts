@@ -329,6 +329,12 @@ function lidHalfWidth(shape: LidShape, t: number): number {
  * Build one pitcher into the builder, placed by `frame` (origin = tendril end,
  * y = up, z = front). Returns world-space anchors.
  */
+/** The lowest and highest the fluid can stand in a pitcher of this shape, as fractions of its height. */
+export function fluidRange(shape: PitcherShape): [number, number] {
+  const hi = clamp(shape.fluid, BEND_FRACTION + 0.08, 0.8);
+  return [Math.min(hi - 0.03, BEND_FRACTION + 0.05), hi];
+}
+
 export function buildPitcher(
   b: MeshBuilder,
   shape: PitcherShape,
@@ -363,8 +369,12 @@ export function buildPitcher(
     local: (i) => [i / nu, lastA, 0],
   });
 
-  // ---- interior wall, from the rim down to the fluid, and the fluid surface
-  const fluidA = clamp(shape.fluid, F.vb + 0.08, 0.8);
+  // ---- interior wall, from the rim down to the lowest the fluid can stand, and the fluid surface
+  // The surface is built at its highest level. Each of its vertices also carries, in place of a normal, the step down
+  // to where it would be at the lowest; the shader slides it between the two, so the level can change without the
+  // mesh being rebuilt.
+  const [fluidLo, fluidHi] = fluidRange(shape);
+  const fluidA = fluidLo;
   const ni = Math.max(5, Math.round(nvTotal * 0.5));
   const innerK = new Float64Array(ni + 1);
   for (let j = 0; j <= ni; j++) innerK[j] = Math.pow(j / ni, 0.8);
@@ -378,14 +388,37 @@ export function buildPitcher(
     local: (i, j) => [i / nu, lastA, (1 - j / ni)],
   });
   {
-    const c = F.axis(fluidA);
-    const centreIdx = b.vert(c, 0.5, 0.5, Part.fluid, [0.5, fluidA, 0]);
-    b.setNormal(centreIdx, [0, 1, 0]);
+    // the surface at level a: its centre and its edge, just inside the wall
+    const ringAt = (a: number): { c: Vec3; ring: Vec3[] } => {
+      const c = F.axis(a), ring: Vec3[] = [];
+      for (let i = 0; i <= nu; i++) {
+        const p = F.surface(thetaOf(i), a, Math.min(wall, F.radius(a) * 0.4) * 0.98);
+        ring.push([p[0], c[1], p[2]]);
+      }
+      return { c, ring };
+    };
+    const lo = ringAt(fluidLo), hi = ringAt(fluidHi);
+    // Between the two the edge moves in a straight line, the wall does not. Draw both edges in by whatever it takes
+    // for the surface to stay inside the vessel at every level in between (the gap this can leave at the wall is
+    // filled by the wall itself, which is shaded as fluid below the level).
+    let fit = 1;
+    for (const u of [0.25, 0.5, 0.75]) {
+      const mid = ringAt(mix(fluidLo, fluidHi, u));
+      for (let i = 0; i < nu; i++) {
+        const qx = mix(lo.ring[i]![0], hi.ring[i]![0], u) - mid.c[0], qz = mix(lo.ring[i]![2], hi.ring[i]![2], u) - mid.c[2];
+        const have = Math.hypot(mid.ring[i]![0] - mid.c[0], mid.ring[i]![2] - mid.c[2]), want = Math.hypot(qx, qz);
+        if (want > 1e-9) fit = Math.min(fit, have / want);
+      }
+    }
+    fit = clamp(fit * 0.985, 0.5, 1);
+    const pull = (r: { c: Vec3; ring: Vec3[] }, p: Vec3): Vec3 => [r.c[0] + (p[0] - r.c[0]) * fit, p[1], r.c[2] + (p[2] - r.c[2]) * fit];
+    const centreIdx = b.vert(hi.c, 0.5, 0.5, Part.fluid, [0.5, fluidHi, 0]);
+    b.setNormal(centreIdx, sub(lo.c, hi.c));
     const first = b.nv;
     for (let i = 0; i <= nu; i++) {
-      const p = F.surface(thetaOf(i), fluidA, Math.min(wall, F.radius(fluidA) * 0.4) * 0.98);
-      const k = b.vert([p[0], c[1], p[2]], 0.5 + 0.5 * Math.sin(thetaOf(i)), 0.5 + 0.5 * Math.cos(thetaOf(i)), Part.fluid, [i / nu, fluidA, 1]);
-      b.setNormal(k, [0, 1, 0]);
+      const ph = pull(hi, hi.ring[i]!), pl = pull(lo, lo.ring[i]!);
+      const k = b.vert(ph, 0.5 + 0.5 * Math.sin(thetaOf(i)), 0.5 + 0.5 * Math.cos(thetaOf(i)), Part.fluid, [i / nu, fluidHi, 1]);
+      b.setNormal(k, sub(pl, ph));
     }
     for (let i = 0; i < nu; i++) b.tri(centreIdx, first + i + 1, first + i);
   }
@@ -556,7 +589,7 @@ export function buildPitcher(
   return {
     hinge: framePoint(frame, hinge),
     mouth: framePoint(frame, F.axis(1)),
-    throat: framePoint(frame, F.axis(mix(fluidA, 1, 0.3))),
+    throat: framePoint(frame, F.axis(mix(fluidHi, 1, 0.3))),
   };
 }
 

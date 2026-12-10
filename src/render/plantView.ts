@@ -186,6 +186,7 @@ export class PlantView {
     this.staticKey = '?';
     this.lastStaticAt = -1e9;
     this.lookT = -1e9;
+    this.humid = -1;
   }
 
   private leafSig(leaf: LeafOrgan, t: number): { sig: string; settled: boolean } {
@@ -409,9 +410,15 @@ export class PlantView {
       this.dynSheet.set(sheets);
       this.stats.dynamicUnits = n;
     }
-    if (rebuilt > 0 || Math.abs(t - this.lookT) > 0.04) {
+    // the air's moisture as the pitchers feel it: it follows the mist level over a few seconds, so the fluid in them
+    // rises and falls gently, also while time stands still
+    const dtReal = Math.min(0.1, Math.max(0, now - this.lastNow));
+    this.lastNow = now;
+    this.humid = this.humid < 0 ? st.care.mist : this.humid + (st.care.mist - this.humid) * Math.min(1, dtReal * 0.5);
+    if (rebuilt > 0 || Math.abs(t - this.lookT) > 0.04 || Math.abs(this.humid - this.lookHumid) > 0.004) {
       const sh = this.themeShuffle;
-      writeLooks(st, t, (r, f) => this.look.setRow(r, f), sh ? (id) => 1 + (hash2(id, sh) % THEMES.length) : undefined);
+      writeLooks(st, t, (r, f) => this.look.setRow(r, f), sh ? (id) => 1 + (hash2(id, sh) % THEMES.length) : undefined, this.humid);
+      this.lookHumid = this.humid;
       this.lookT = t;
     }
     this.mats.uniforms.uPlantTime.value = t;
@@ -420,6 +427,9 @@ export class PlantView {
     this.stats.rebuilt = rebuilt;
   }
   private pendingStatic = false;
+  private humid = -1;
+  private lookHumid = -1;
+  private lastNow = 0;
 
   dispose(): void {
     for (const m of [this.staticSolid, this.staticSheet, this.dynSolid, this.dynSheet]) m.mesh.geometry.dispose();

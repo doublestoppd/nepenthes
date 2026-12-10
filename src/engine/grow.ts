@@ -432,6 +432,26 @@ function yawFrame(o: Vec3, f: Vec3): Frame {
   return { o, x: [f[2], 0, -f[0]], y: [0, 1, 0], z: [f[0], 0, f[2]] };
 }
 
+/**
+ * The trellis bar a tendril running from T to B would meet: the one it can take in on its way without needing more
+ * length than it has to spare. Null if none is within reach. A tendril that meets a bar grips it and winds round.
+ */
+function barInReach(T: Vec3, B: Vec3, spare: number): { bar: Capsule; Q: Vec3 } | null {
+  const D = dist(T, B);
+  const M: Vec3 = [(T[0] + B[0]) / 2, (T[1] + B[1]) / 2, (T[2] + B[2]) / 2];
+  let bestCost = D + spare * 1.2 + 0.03;
+  let out: { bar: Capsule; Q: Vec3 } | null = null;
+  for (const b of BARS) {
+    const q = closestOnSeg(M, b.a, b.b);
+    const cost = dist(T, q) + dist(q, B);
+    if (cost < bestCost && dist(T, q) > 0.025 && dist(q, B) > 0.03) {
+      bestCost = cost;
+      out = { bar: b, Q: q };
+    }
+  }
+  return out;
+}
+
 function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col: Colliders, rng: Rng, climb: number, size: number): TendrilOrgan {
   const g = st.genome, P = st.params;
   const m = leafMidrib(leaf.shape, leafPlacement(leaf), FULL);
@@ -500,6 +520,8 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         let s = rng.range(0, 0.3) + (rest ? 3 : 0) - (rest ? 0.6 : 2) * Math.abs(D / Lt - 0.62) - 25 * crowd + 1.2 * bz;
         s -= 1.5 * Math.max(0, Math.abs(bx) - 0.3);
         if (!upper && !rest) s -= 2 * (by - WORLD.shelfY);
+        // a climbing tendril feels for something to hold: a place where it would meet a bar on the way is preferred
+        if (upper && barInReach(T, B, Math.max(0, Math.max(Lt, D * 1.1) - D))) s += 1.4;
         if (s > bestScore) {
           bestScore = s;
           chosen = { shape, frame, len: Math.max(Lt, D * 1.1) };
@@ -529,18 +551,10 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
 
   // an upper tendril coils round a trellis bar if one is within reach
   let bar: Capsule | null = null, Q: Vec3 = [0, 0, 0];
-  if (upper) {
-    const M: Vec3 = [(T[0] + B[0]) / 2, (T[1] + B[1]) / 2, (T[2] + B[2]) / 2];
-    let bestCost = D + slack * 1.2 + 0.03;
-    for (const b of BARS) {
-      const q = closestOnSeg(M, b.a, b.b);
-      const cost = dist(T, q) + dist(q, B);
-      if (cost < bestCost && dist(T, q) > 0.025 && dist(q, B) > 0.03) {
-        bestCost = cost;
-        bar = b;
-        Q = q;
-      }
-    }
+  const hold = upper ? barInReach(T, B, slack) : null;
+  if (hold) {
+    bar = hold.bar;
+    Q = hold.Q;
   }
   if (bar) {
     const ax = norm(sub(bar.b, bar.a));
@@ -569,9 +583,11 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     const c1 = add(addScaled(T, dT, D * 0.38 + slack * 0.15), sag);
     const c2 = add(addScaled(B, e, -(D * 0.3 + slack * 0.15)), sag);
     const n = upper ? 24 : 12;
-    const loop = upper && rng.chance(0.7);
+    // With nothing to hold, a tendril hangs free. It does not wind itself into a coil in mid-air; now and then one
+    // makes a single loose curl all the same, as they do.
+    const loop = upper && rng.chance(0.15);
     const side = norm(cross(sub(B, T), [0.3, 1, 0.2]));
-    const loopR = rng.range(0.006, 0.011), loopTurns = rng.range(1, 1.6);
+    const loopR = rng.range(0.006, 0.011), loopTurns = rng.range(0.9, 1.1);
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       let p = bezier(T, c1, c2, B, t);

@@ -1,6 +1,6 @@
 // Pure functions of (organ, time): how far each organ has developed or decayed.
 // Geometry at any moment is a function of these, so replay and reload are exact.
-import { clamp01 } from '../core/vec';
+import { clamp01, mix, smoothstep } from '../core/vec';
 import type { LeafPose } from '../geom/leaf';
 import type { PitcherPose } from '../geom/pitcher';
 import type { Axis, FlowerOrgan, LeafOrgan, PitcherOrgan } from './types';
@@ -58,6 +58,28 @@ export function pitcherEnd(p: PitcherOrgan, leaf: LeafOrgan, t: number): { droop
 export function leafFade(leaf: LeafOrgan, t: number): number {
   return clamp01((t - (leaf.shedAt - LEAF_FADE_DAYS)) / LEAF_FADE_DAYS);
 }
+/** Days an insect stays visible in the fluid before it is digested away. */
+export const DIGEST_DAYS = 2.5;
+/**
+ * What stands in a pitcher at time t. `humidity` is the air's moisture, 0..1 (the mist level).
+ * level: 0 = as low as the fluid goes, 1 = full. A pitcher fills in the days before its lid lifts, loses fluid in dry
+ * air and gains it back in damp air, and dries out as it dies.
+ * prey: 1 just after an insect has fallen in, falling to 0 as it is digested. murk: 0 clear .. 1 after many meals.
+ */
+export function pitcherFluid(p: PitcherOrgan, t: number, humidity: number): { level: number; prey: number; murk: number } {
+  const fill = smoothstep(p.openAt - 3.5, p.openAt + 0.5, t);
+  const air = mix(0.3, 1, smoothstep(0.08, 0.55, humidity));
+  const alive = 1 - smoothstep(p.dieAt, p.dieAt + 4, t);
+  let last = -1e9, meals = 0;
+  for (const f of p.fed) {
+    if (f > t) continue;
+    meals++;
+    if (f > last) last = f;
+  }
+  const age = t - last;
+  return { level: clamp01(fill * air * alive), prey: age < DIGEST_DAYS ? 1 - smoothstep(0.15, 1, age / DIGEST_DAYS) : 0, murk: Math.min(1, meals / 5) };
+}
+
 export type PitcherStage = 'bud' | 'growing' | 'opening' | 'mature' | 'fading' | 'withered';
 export function pitcherStage(p: PitcherOrgan, t: number): PitcherStage {
   if (t < p.startAt + p.growDays * 0.3) return 'bud';

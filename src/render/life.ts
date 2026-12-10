@@ -112,6 +112,6 @@ export class AmbientLife {
       arr[i * 3 + 2] = bz + Math.cos(time * 0.09 + ph * 1.3) * 0.08;
     }
     pos.needsUpdate = true;
-    this.dustMat.opacity = 0.16 + 0.6 * daylight;
+    this.dustMat.opacity = 0.12 + 0.42 * daylight;
   }
 }

@@ -92,7 +92,8 @@ export interface FlowerLook {
   anther: RGB;
 }
 
-export const LOOK_ROW_TEXELS = 8;
+/** texels 0-7: colours and markings; 8-9: a pitcher's fluid (see writeLooks) */
+export const LOOK_ROW_TEXELS = 10;
 export const LOOK_ROW_FLOATS = LOOK_ROW_TEXELS * 4;
 
 const lin = (c: number): number => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));

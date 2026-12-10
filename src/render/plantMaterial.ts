@@ -84,6 +84,11 @@ if (lookA > 1.0) {
   // nothing shrivels across more than its own length: a target further off than any organ is long is ignored
   if (distance(to, transformed) < 0.75) transformed = mix(transformed, to, gone * gone * (3.0 - 2.0 * gone));
 }
+if (aMeta.y > 8.5 && aMeta.y < 9.5) {
+  // The fluid in a pitcher: built at its highest level, with the step down to its lowest in place of a normal.
+  float lv = clamp(texelFetch(uLook, ivec2(8, int(aMeta.x + 0.5)), 0).x, 0.0, 1.0);
+  transformed += normal * (1.0 - lv);
+}
 if (aMeta.y > 1.5 && aMeta.y < 2.5) {
   // a thirsty leaf lets its margins hang; a dying one rolls them right under. The midrib stays put, so every joint holds.
   float sen = clamp(lookA, 0.0, 1.0);
@@ -480,6 +485,17 @@ void plantSurface() {
       // the wall is thick and opaque by the tendril and thins to a membrane under the rim; vessels and pigment stop more light
       gThick = mix(2.6, 0.9, smoothstep(0.08, 0.95, a)) * (1.0 + 0.22 * vasc + 0.6 * m * contrast) * (0.9 + 0.2 * q0);
       gTrans = 0.7;
+      {
+        // The fluid inside shows through the wall: the part of the vessel that holds it is a shade deeper and lets
+        // less light through from behind, with a soft line at the level. It moves as the level does.
+        vec4 f8 = lookTexel(8, row);
+        float lvA = mix(f8.z, f8.w, clamp(f8.x, 0.0, 1.0));
+        float under = 1.0 - smoothstep(lvA - 0.012, lvA + 0.012, a);
+        float lineF = 1.0 - smoothstep(0.0, 0.014, abs(a - lvA));
+        float show = step(0.001, f8.w) * (1.0 - sen);
+        c *= 1.0 - show * (0.22 * under + 0.1 * lineF);
+        gThick *= 1.0 + 2.0 * under * show;
+      }
       gAO = mix(0.72, 1.0, smoothstep(1.0, 0.9, a)) * mix(0.8, 1.0, smoothstep(0.0, 0.2, a));
       gCoat = (0.01 + 0.07 * gloss) * (1.0 - 0.8 * bloom) * smoothstep(0.35, 0.7, 1.0 - r1) * (1.0 - scar) * (1.0 - 0.7 * scuff);
       gCoatR = clamp(0.35 + 0.9 * (r1 - 0.35), 0.0, 1.0);
@@ -542,11 +558,45 @@ void plantSurface() {
       c = mix(t0.rgb, t1.rgb, 0.3 * contrast);
       gRough = 0.68;
       gTrans = 0.8; gThick = 0.7;
+      // below the surface the wall is seen through the fluid: darker, wet, with a bright line where the surface meets it
+      vec4 f8 = lookTexel(8, row);
+      float lvA = mix(f8.z, f8.w, clamp(f8.x, 0.0, 1.0));
+      float under = (1.0 - smoothstep(lvA - 0.004, lvA + 0.004, a)) * step(0.02, f8.x);
+      vec3 fluidC = mix(t3.rgb * 0.1 + vec3(0.03, 0.034, 0.012), vec3(0.05, 0.032, 0.012), lookTexel(9, row).x);
+      c = mix(c, fluidC, under * 0.9);
+      c += vec3(0.05, 0.05, 0.035) * (1.0 - smoothstep(0.0, 0.012, abs(a - lvA))) * step(0.02, f8.x);
+      gRough = mix(gRough, 0.12, under);
+      gTrans *= 1.0 - under;
     } else { // fluid
-      c = t3.rgb * 0.1 + vec3(0.03, 0.034, 0.012);
-      gRough = 0.03;
+      vec4 f8 = lookTexel(8, row);
+      float murk = lookTexel(9, row).x;
+      // clear and faintly green-gold when fresh; browner and cloudier after many meals
+      c = mix(t3.rgb * 0.1 + vec3(0.03, 0.034, 0.012), vec3(0.05, 0.032, 0.012), murk);
+      gRough = 0.03 + 0.1 * murk;
       gCoat = 1.0;
       gSSS = 0.0;
+      vec2 fp = vPUv * 2.0 - 1.0;
+      float fr = length(fp);
+      // the meniscus: the surface climbs the wall a little and catches the light there
+      c += vec3(0.03, 0.03, 0.02) * smoothstep(0.82, 1.0, fr);
+      if (f8.y > 0.0) {
+        // An insect that fell in: body, head and a pair of wings lying on the surface. It darkens and sinks from sight
+        // as it is digested.
+        float ang = seed * 2.399;
+        vec2 ctr = 0.32 * vec2(cos(seed * 1.7), sin(seed * 1.7));
+        vec2 q = fp - ctr;
+        q = vec2(q.x * cos(ang) - q.y * sin(ang), q.x * sin(ang) + q.y * cos(ang));
+        float bodyD = length(q / vec2(0.2, 0.085));
+        float headD = length((q - vec2(0.2, 0.0)) / vec2(0.075, 0.075));
+        float wingD = min(length((vec2(q.x + 0.06, abs(q.y) - 0.13)) / vec2(0.19, 0.075)), 9.0);
+        float bodyM = 1.0 - smoothstep(0.85, 1.05, min(bodyD, headD));
+        float wingM = (1.0 - smoothstep(0.85, 1.05, wingD)) * (1.0 - bodyM);
+        float seen = smoothstep(0.0, 0.25, f8.y);
+        c = mix(c, vec3(0.012, 0.01, 0.008), bodyM * seen);
+        c = mix(c, c + vec3(0.09, 0.09, 0.08), wingM * seen * 0.7);
+        gRough = mix(gRough, 0.5, max(bodyM, wingM * 0.5) * seen);
+        gCoat *= 1.0 - bodyM * seen;
+      }
     }
     if (pYouth > 0.0 && (part < 3.5 || (part > 4.5 && part < 6.5) || (part > 7.5 && part < 8.5))) {
       // a bud is plain yellow-green with a tawny down; its own colours come in from the mouth end as it inflates
@@ -612,6 +662,8 @@ const FRAG_ROUGH = /* glsl */ `
 float roughnessFactor = clamp(gRough * (1.0 - 0.5 * uWet), 0.04, 1.0);
 `;
 const FRAG_NORMAL = /* glsl */ `
+// (the fluid surface carries its range of movement where its normal would be; it always faces straight up)
+if (vMeta.y > 8.5 && vMeta.y < 9.5) normal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 if (gBump != 0.0) normal = bumpNormal(normal, -vViewPosition, gBump);
 // Where the surface normal changes a lot from one pixel to the next (fine relief seen small, a thin tendril, a sharp
 // rim), a tight highlight would flicker on and off as the plant sways. Such pixels are given a broader, steadier one.

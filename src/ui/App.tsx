@@ -161,7 +161,7 @@ export function App({ game }: { game: Game }) {
           <h2>{s.selected.name}</h2>
           <p className="kind">{s.selected.kind}</p>
           <p className="kind">
-            {s.selected.stage} · {s.selected.ageDays} days old · fed {s.selected.fedCount}×
+            {s.selected.stage} · {s.selected.ageDays} days old · fed {s.selected.fedCount}× · fluid {Math.round(s.selected.fluid * 100)}%
           </p>
           <p className="hint">{s.selected.feedHint}</p>
           <div className="cardbtns">

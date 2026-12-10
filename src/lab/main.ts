@@ -8,7 +8,7 @@ import { frameIdentity, type Vec3 } from '../core/vec';
 import { makePalette, makePitcherLook, makePitcherShape, makePitcherTraits } from '../engine/pitcherGen';
 import { encodePitcherLook, PATTERNS } from '../geom/look';
 import { MeshBuilder } from '../geom/mesh';
-import { buildPitcher, LID_SHAPES, PITCHER_FAMILIES, type PitcherPose } from '../geom/pitcher';
+import { buildPitcher, fluidRange, LID_SHAPES, PITCHER_FAMILIES, type PitcherPose } from '../geom/pitcher';
 import { meshDataToGeometry } from '../render/meshUtil';
 import { createPlantMaterials, LookTable } from '../render/plantMaterial';
 import { buildLabOrgans } from './organs';
@@ -68,7 +68,10 @@ function addPitcher(x: number, z: number, o: Parameters<typeof makePitcherShape>
   const r = new Rng(seed * 977 + id * 131 + 5);
   const shape = makePitcherShape(r, traits, o);
   const lk = makePitcherLook(r, pal, traits, o);
-  look.setRow(row, encodePitcherLook(lk, shape, pose.wither));
+  // ?fluid=0..1&prey=0..1&murk=0..1 set what stands in the pitchers
+  const lf = encodePitcherLook(lk, shape, pose.wither), fr = fluidRange(shape);
+  lf.set([Number(q.get('fluid') ?? 1), Number(q.get('prey') ?? 0), fr[0], fr[1], Number(q.get('murk') ?? 0)], 32);
+  look.setRow(row, lf);
   const f = frameIdentity();
   f.o = [x, 0.012, z];
   f.x = [Math.cos(yaw), 0, -Math.sin(yaw)];

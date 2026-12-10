@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { DRAIN_DAYS, mood } from '../engine/care';
 import { advance, createPlant, findPitcher, livePitchers, plantStage } from '../engine/grow';
-import { FEED_INTERVAL_DAYS, canFeed, pitcherStage } from '../engine/timeline';
+import { FEED_INTERVAL_DAYS, canFeed, pitcherFluid, pitcherStage } from '../engine/timeline';
 import { THEMES } from '../geom/look';
 import { hash2 } from '../core/rng';
 import { type GrowthParams, type PlantState, DEFAULT_PARAMS } from '../engine/types';
@@ -28,6 +28,8 @@ export interface SelectedInfo {
   stage: string;
   ageDays: number;
   fedCount: number;
+  /** how full of fluid it is, 0..1 */
+  fluid: number;
   canFeed: boolean;
   feedHint: string;
 }
@@ -239,6 +241,7 @@ export class Game {
           stage: stg,
           ageDays: Math.max(0, Math.floor(t - p.startAt)),
           fedCount: p.fed.length,
+          fluid: pitcherFluid(p, t, st.care.mist).level,
           canFeed: canFeed(p, t),
           feedHint: stg === 'mature' ? (wait > 0 ? `Still digesting — ready in ${wait.toFixed(1)} days` : 'Ready for an insect') : stg === 'fading' || stg === 'withered' ? 'Too old to feed' : 'Not open yet',
         };
