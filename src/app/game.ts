@@ -399,7 +399,7 @@ export class Game {
   /** Test: repaint every pitcher with a random theme (a fresh draw each time), or put the natural colours back. */
   shuffleThemes(on: boolean): void {
     this.stage.plant.themeShuffle = on ? 1 + Math.floor(Math.random() * 1e6) : 0;
-    this.say(on ? 'Every pitcher repainted' : 'Natural colours restored');
+    this.say(on ? 'Every pitcher recoloured' : 'Natural colours restored');
     this.emit();
   }
   setParam<K extends keyof GrowthParams>(k: K, v: number): void {

@@ -1,4 +1,4 @@
-// Distance queries between capsules. Brute force: a plant has a few hundred at most.
+// Distance queries between capsules, with a uniform grid so a query only looks at what is near it.
 import { type Vec3, clamp } from '../core/vec';
 import { type Capsule, CapKind } from './world';
 
@@ -56,25 +56,76 @@ interface Boxed extends Capsule {
 }
 export type Ignore = (tag: number, kind: CapKind) => boolean;
 
+/** Edge of a grid cell, metres. Leaf and pitcher capsules are a few centimetres across. */
+const CELL = 0.09;
+/** A capsule whose box covers more cells than this (a long trellis bar) is kept in a short list checked every time. */
+const WIDE = 48;
+const cellKey = (x: number, y: number, z: number): number => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
+
+/**
+ * Capsules in a uniform grid. Queries visit exactly the capsules a plain scan would, in the order they were added,
+ * so results do not depend on the grid at all: it only skips capsules whose boxes cannot touch the query.
+ */
 export class Colliders {
   caps: Boxed[] = [];
+  private grid = new Map<number, number[]>();
+  private wide: number[] = [];
+  private stamp = new Int32Array(256);
+  private tick = 0;
+  private found = new Int32Array(256);
   add(a: Vec3, b: Vec3, r: number, tag: number, kind: CapKind = CapKind.stem): void {
-    this.caps.push({
-      a, b, r, tag, kind,
-      lo: [Math.min(a[0], b[0]) - r, Math.min(a[1], b[1]) - r, Math.min(a[2], b[2]) - r],
-      hi: [Math.max(a[0], b[0]) + r, Math.max(a[1], b[1]) + r, Math.max(a[2], b[2]) + r],
-    });
+    const lo: Vec3 = [Math.min(a[0], b[0]) - r, Math.min(a[1], b[1]) - r, Math.min(a[2], b[2]) - r];
+    const hi: Vec3 = [Math.max(a[0], b[0]) + r, Math.max(a[1], b[1]) + r, Math.max(a[2], b[2]) + r];
+    const i = this.caps.length;
+    this.caps.push({ a, b, r, tag, kind, lo, hi });
+    const x0 = Math.floor(lo[0] / CELL), y0 = Math.floor(lo[1] / CELL), z0 = Math.floor(lo[2] / CELL);
+    const x1 = Math.floor(hi[0] / CELL), y1 = Math.floor(hi[1] / CELL), z1 = Math.floor(hi[2] / CELL);
+    if (!((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) <= WIDE) || x0 < -500 || y0 < -500 || z0 < -500 || x1 > 500 || y1 > 500 || z1 > 500) {
+      this.wide.push(i);
+      return;
+    }
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
+      const k = cellKey(x, y, z);
+      const cell = this.grid.get(k);
+      if (cell) cell.push(i);
+      else this.grid.set(k, [i]);
+    }
+  }
+  private test(c: Boxed, a: Vec3, b: Vec3, reach: number, lx: number, ly: number, lz: number, hx: number, hy: number, hz: number, ignore: Ignore, visit: (c: Boxed, gap: number) => void): void {
+    if (c.lo[0] > hx || c.hi[0] < lx || c.lo[1] > hy || c.hi[1] < ly || c.lo[2] > hz || c.hi[2] < lz) return;
+    if (ignore(c.tag, c.kind ?? CapKind.stem)) return;
+    const d = segSegDist(a, b, c.a, c.b) - c.r;
+    if (d < reach) visit(c, d);
   }
   /** Visit every capsule nearer than `reach` to segment ab (surface to axis), with that distance. */
   private near(a: Vec3, b: Vec3, reach: number, ignore: Ignore, visit: (c: Boxed, gap: number) => void): void {
     const lx = Math.min(a[0], b[0]) - reach, ly = Math.min(a[1], b[1]) - reach, lz = Math.min(a[2], b[2]) - reach;
     const hx = Math.max(a[0], b[0]) + reach, hy = Math.max(a[1], b[1]) + reach, hz = Math.max(a[2], b[2]) + reach;
-    for (const c of this.caps) {
-      if (c.lo[0] > hx || c.hi[0] < lx || c.lo[1] > hy || c.hi[1] < ly || c.lo[2] > hz || c.hi[2] < lz) continue;
-      if (ignore(c.tag, c.kind ?? CapKind.stem)) continue;
-      const d = segSegDist(a, b, c.a, c.b) - c.r;
-      if (d < reach) visit(c, d);
+    const caps = this.caps;
+    const x0 = Math.floor(lx / CELL), y0 = Math.floor(ly / CELL), z0 = Math.floor(lz / CELL);
+    const x1 = Math.floor(hx / CELL), y1 = Math.floor(hy / CELL), z1 = Math.floor(hz / CELL);
+    const cells = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+    // a very large query, or one outside the grid's range, is cheaper and safer as a plain scan
+    if (!(cells <= 400) || cells * 2 > caps.length || x0 < -500 || y0 < -500 || z0 < -500 || x1 > 500 || y1 > 500 || z1 > 500) {
+      for (const c of caps) this.test(c, a, b, reach, lx, ly, lz, hx, hy, hz, ignore, visit);
+      return;
     }
+    if (this.stamp.length < caps.length) {
+      this.stamp = new Int32Array(caps.length * 2);
+      this.found = new Int32Array(caps.length * 2);
+      this.tick = 0;
+    }
+    const tick = ++this.tick, stamp = this.stamp, found = this.found;
+    let n = 0;
+    for (const i of this.wide) found[n++] = i;
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
+      const cell = this.grid.get(cellKey(x, y, z));
+      if (!cell) continue;
+      for (const i of cell) if (stamp[i] !== tick) { stamp[i] = tick; found[n++] = i; }
+    }
+    // in the order they were added, exactly as a plain scan would meet them
+    const list = found.subarray(0, n).sort();
+    for (let k = 0; k < n; k++) this.test(caps[list[k]!]!, a, b, reach, lx, ly, lz, hx, hy, hz, ignore, visit);
   }
   /** Deepest overlap of a capsule with everything not ignored. 0 when clear. */
   penetration(a: Vec3, b: Vec3, r: number, ignore: Ignore, margin = 0): number {

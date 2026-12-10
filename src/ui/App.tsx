@@ -80,7 +80,7 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
           <button className="small" onClick={() => game.shuffleThemes(true)}>Test: random themes</button>
           <button className="small" disabled={!s.themed} onClick={() => game.shuffleThemes(false)}>Natural colours</button>
         </div>
-        <p className="hint">The test repaints every current pitcher with a random theme. It is only a preview: it is not saved and does not change the plant.</p>
+        <p className="hint">The test recolours every current pitcher with a random theme. It is only a preview: it is not saved and does not change the plant.</p>
       </Section>
       <Section title="Look">
         <Slider label="Light from" value={s.look.lightAz} min={-80} max={80} step={1} onChange={(v) => game.setLook({ lightAz: v })} fmt={(v) => (v < -3 ? `${-v}° left` : v > 3 ? `${v}° right` : 'front')} />

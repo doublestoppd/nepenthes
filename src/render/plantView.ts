@@ -123,6 +123,7 @@ export class PlantView {
   private lastStaticAt = -1e9;
   private staticKey = '';
   private lookT = -1e9;
+  private lastT = -1e9;
   private shuffle = 0;
   /** test switch: when not 0, every pitcher is repainted with a theme picked from this number */
   get themeShuffle(): number { return this.shuffle; }
@@ -198,6 +199,20 @@ export class PlantView {
     let rebuilt = 0, dynDirty = false, membershipChanged = false;
     const t0 = performance.now();
     this.spots.clear();
+    const queue: { u: Unit; sig: string; build: () => void }[] = [];
+    const rebuild = (u: Unit, sig: string, build: () => void): void => {
+      u.built = this.frame;
+      this.solidB.nv = this.solidB.ni = 0;
+      this.sheetB.nv = this.sheetB.ni = 0;
+      build();
+      u.solid = this.solidB.nv ? this.solidB.finish() : null;
+      u.sheet = this.sheetB.nv ? this.sheetB.finish() : null;
+      u.sig = sig;
+      rebuilt++;
+      if (u.inStatic) membershipChanged = true;
+      else dynDirty = true;
+    };
+    const spotLeaves: [LeafOrgan, Unit][] = [];
     const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
       let u = this.units.get(key);
       if (!u) {
@@ -206,20 +221,11 @@ export class PlantView {
         membershipChanged = true;
       }
       u.seen = this.frame;
-      // Rebuilding is given a few milliseconds a frame. Past that, an organ that was rebuilt on the previous frame keeps
-      // that mesh for one more, so under load organs take turns and none is ever more than a frame behind.
-      const defer = u.sig !== '' && !settled && u.built === this.frame - 1 && performance.now() - t0 > this.budgetMs;
-      if (u.sig !== sig && !defer) {
-        u.built = this.frame;
-        this.solidB.nv = this.solidB.ni = 0;
-        this.sheetB.nv = this.sheetB.ni = 0;
-        build();
-        u.solid = this.solidB.nv ? this.solidB.finish() : null;
-        u.sheet = this.sheetB.nv ? this.sheetB.finish() : null;
-        u.sig = sig;
-        rebuilt++;
-        if (u.inStatic) membershipChanged = true;
-        else dynDirty = true;
+      if (u.sig !== sig) {
+        // A new organ, or one that has just finished changing, is built at once. One that is still growing joins the
+        // queue below, so a dozen organs growing together take turns instead of all landing in the same frame.
+        if (u.sig === '' || settled) rebuild(u, sig, build);
+        else queue.push({ u, sig, build });
       }
       if (u.settled !== settled) {
         u.settled = settled;
@@ -239,9 +245,7 @@ export class PlantView {
         touch(key, l.sig, l.settled, () => {
           this.units.get(key)!.an = buildLeafUnit(this.solidB, this.sheetB, leaf, t, this.rooms.get(leaf.id));
         });
-        const an = this.units.get(key)!.an;
-        const p = leaf.tendril?.pitcher;
-        if (p && an?.pitcher && an.pitcherBase) this.spots.set(p.id, { pitcher: p, leaf, base: an.pitcherBase, anchors: an.pitcher });
+        if (leaf.tendril?.pitcher) spotLeaves.push([leaf, this.units.get(key)!]);
       }
       for (const f of axis.flowers) {
         const pose = flowerPose(f, t);
@@ -249,6 +253,20 @@ export class PlantView {
         const s = this.steps >> 1;
         touch('F' + f.id, `${q(pose.grow, s)},${q(pose.bloom, s)},${q(pose.fade, s)}`, false, () => buildFlower(this.solidB, this.sheetB, axis, f, t));
       }
+    }
+    // Growing organs are rebuilt within a few milliseconds a frame, the one that has waited longest first. Each is a
+    // frame or a few behind at worst when many grow at once at top speed; the sway never waits, it is in the shader.
+    // (a jump in time, as when a replay starts, is brought up to date in one go)
+    const jump = Math.abs(t - this.lastT) > 0.75;
+    this.lastT = t;
+    queue.sort((x, y) => x.u.built - y.u.built);
+    for (let i = 0; i < queue.length; i++) {
+      if (i > 0 && !jump && performance.now() - t0 > this.budgetMs) break;
+      rebuild(queue[i]!.u, queue[i]!.sig, queue[i]!.build);
+    }
+    for (const [leaf, u] of spotLeaves) {
+      const p = leaf.tendril!.pitcher!, an = u.an;
+      if (an?.pitcher && an.pitcherBase) this.spots.set(p.id, { pitcher: p, leaf, base: an.pitcherBase, anchors: an.pitcher });
     }
     // drop units that are no longer visible (shed, or time moved backwards)
     for (const [key, u] of this.units) {
