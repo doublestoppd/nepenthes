@@ -21,6 +21,8 @@ export interface LookSettings {
   wind: number;
   /** hour 0..24, or null to follow the clock */
   hour: number | null;
+  /** depth of field, contact shading and vignette (one extra full-screen pass) */
+  lens?: boolean;
 }
 export const DEFAULT_LOOK: LookSettings = { lightAz: -58, lightEl: 50, wind: 1, hour: null };
 
@@ -59,6 +61,59 @@ function buildEnvScene(): THREE.Scene {
   return s;
 }
 
+/**
+ * The lens pass: one full-screen shader that does depth of field, contact shading and a slight vignette, then the tone
+ * mapping the renderer would otherwise have done.
+ */
+const POST_FRAG = /* glsl */ `
+uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uPx;
+uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uBlur; uniform float uTanHalf; uniform float uH;
+varying vec2 vUv;
+float viewZ(vec2 uv) { float d = texture2D(tDepth, uv).x; return uNear * uFar / (uFar - d * (uFar - uNear)); }
+// circle of confusion in pixels: nothing within the depth of the plant, growing behind and (less) in front of it
+float coc(float z) {
+  float band = 0.14 * uFocus + 0.05;
+  float off = max(0.0, abs(z - uFocus) - band);
+  return min(uH * 0.011, uBlur * uH * 0.012 * off / (z * uTanHalf * 2.0 + 0.2));
+}
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  float z = viewZ(vUv);
+  float c0 = coc(z);
+  float rot = ign(gl_FragCoord.xy) * 6.2832;
+  vec3 col;
+  if (c0 < 0.6) {
+    col = texture2D(tColor, vUv).rgb;
+  } else {
+    vec3 acc = texture2D(tColor, vUv).rgb; float wsum = 1.0;
+    for (int i = 0; i < 12; i++) {
+      float fi = float(i) + 0.5;
+      float r = sqrt(fi / 12.0), a = fi * 2.39996 + rot;
+      vec2 uv = vUv + vec2(cos(a), sin(a)) * r * c0 * uPx;
+      // a sharp thing in front must not smear into the blur behind it
+      float w = smoothstep(0.0, 1.5, coc(viewZ(uv)) - r * c0 * 0.6 + 1.0);
+      acc += texture2D(tColor, uv).rgb * w; wsum += w;
+    }
+    col = acc / wsum;
+  }
+  // contact shading: darken where nearby surfaces stand a little in front, as in creases and where parts touch
+  float px = uH / (z * uTanHalf * 2.0);
+  float rad = clamp(0.022 * px, 3.0, 40.0);
+  float occ = 0.0;
+  for (int i = 0; i < 6; i++) {
+    float fi = float(i) + 0.5;
+    float a = fi * 2.39996 + rot, r = sqrt(fi / 6.0) * rad;
+    float dz = z - viewZ(vUv + vec2(cos(a), sin(a)) * r * uPx);
+    occ += smoothstep(0.003, 0.02, dz) * (1.0 - smoothstep(0.05, 0.12, dz));
+  }
+  col *= 1.0 - 0.5 * (occ / 6.0) * (1.0 - smoothstep(4.0, 10.0, c0));
+  vec2 v = vUv - 0.5;
+  col *= 1.0 - 0.32 * smoothstep(0.25, 0.95, dot(v, v) * 2.0);
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -74,6 +129,9 @@ export class Stage {
   private lastWetT = 0;
   /** How wet the plant is, 1 just after misting; dries over most of a minute. */
   wet = 0;
+  /** How thirsty the plant is, 0..1: its leaves wilt with it. Eased so it never snaps. */
+  dry = 0;
+  private dryNow = 0;
   daylight = 1;
   hour = 12;
   look: LookSettings = { ...DEFAULT_LOOK };
@@ -82,6 +140,21 @@ export class Stage {
   private fpsN = 0;
   private tmp = new THREE.Color();
   private ray = new THREE.Raycaster();
+  private fog = new THREE.FogExp2(0x9fb0a8, 0.032);
+  // lens pass
+  private rt: THREE.WebGLRenderTarget | null = null;
+  private postScene = new THREE.Scene();
+  private postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private postMat: THREE.ShaderMaterial;
+  // adaptive resolution
+  /** false in demo mode, so screenshots are always full resolution */
+  adaptive = true;
+  /** current fraction of the full pixel ratio, 0.6..1 */
+  resScale = 1;
+  private slowT = 0;
+  private fastT = 0;
+  private retry = 6;
+  private lastStep = 0;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -95,6 +168,21 @@ export class Stage {
     this.scene.environment = pmrem.fromScene(buildEnvScene(), 0.03).texture;
     pmrem.dispose();
 
+    this.scene.fog = this.fog;
+    this.renderer.info.autoReset = false;
+    this.postMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tColor: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() },
+        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 },
+      },
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: POST_FRAG,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
+    quad.frustumCulled = false;
+    this.postScene.add(quad);
     this.room = buildRoom();
     this.scene.add(this.room.group, this.plant.group, this.life.group);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
@@ -123,7 +211,10 @@ export class Stage {
 
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth, h = this.canvas.clientHeight || window.innerHeight;
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1) * this.resScale);
     this.renderer.setSize(w, h, false);
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    if (this.rt) this.rt.setSize(size.x, size.y);
     this.rig.resize(w, h);
   }
 
@@ -180,6 +271,9 @@ export class Stage {
     lerpC(C(0x111a30), lerpC(C(0xcfe4f6), C(0xffb680), warm, T), day, s.uHorizon.value);
     lerpC(C(0x06090c), lerpC(C(0x4d7c3a), C(0x4a4a2c), warm, T), day, s.uGround.value);
     s.uNight.value = 1 - day;
+    s.uTime.value = this.time;
+    // a little haze in the humid air: far things sit back
+    lerpC(C(0x0a0d14), lerpC(C(0xb9c7c2), C(0xd9a98a), warm, T), day, this.fog.color);
     const k = 2.2 / Math.max(0.2, -sun.z);
     if (day > 0.02) {
       s.uSunPos.value.set(sun.x * k, sun.y * k - 0.6);
@@ -229,6 +323,8 @@ export class Stage {
     u.uWindAmp.value = 0.0038 * this.look.wind;
     u.uSelRow.value = selectedRow;
     u.uPulse.value = this.time * 4;
+    this.dryNow += (this.dry - this.dryNow) * Math.min(1, dt * 0.8);
+    u.uDry.value = this.dryNow;
     this.applyTimeOfDay();
     // the lamp sways a few millimetres
     this.room.lamp.rotation.z = 0.012 * Math.sin(this.time * 0.9);
@@ -236,8 +332,66 @@ export class Stage {
     const hover: THREE.Vector3[] = [];
     for (const s of this.plant.spots.values()) if (viewTime > s.pitcher.openAt && viewTime < s.pitcher.dieAt) hover.push(new THREE.Vector3(...s.anchors.mouth));
     this.life.update(dt, this.time, hover, this.daylight);
-    this.renderer.render(this.scene, this.rig.camera);
+    this.draw();
+    this.adapt(dt);
   }
+
+  /** Render the scene, through the lens pass when it is on. */
+  private draw(): void {
+    this.renderer.info.reset();
+    if (this.look.lens === false) {
+      this.renderer.render(this.scene, this.rig.camera);
+      return;
+    }
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    if (!this.rt) {
+      this.rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4, depthBuffer: true });
+      this.rt.depthTexture = new THREE.DepthTexture(size.x, size.y);
+    }
+    const cam = this.rig.camera;
+    this.renderer.setRenderTarget(this.rt);
+    this.renderer.render(this.scene, cam);
+    this.renderer.setRenderTarget(null);
+    const u = this.postMat.uniforms;
+    u.tColor!.value = this.rt.texture;
+    u.tDepth!.value = this.rt.depthTexture;
+    (u.uPx!.value as THREE.Vector2).set(1 / size.x, 1 / size.y);
+    u.uNear!.value = cam.near;
+    u.uFar!.value = cam.far;
+    // focus on the plant, which stands at the origin: everything on it stays sharp, the room behind falls away
+    u.uFocus!.value = Math.max(0.05, cam.position.z);
+    u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
+    u.uH!.value = size.y;
+    this.renderer.render(this.postScene, this.postCam);
+  }
+
+  /**
+   * Adaptive resolution: when the frame rate stays under target the picture is rendered at fewer pixels (never less
+   * than 60 % of full) and stretched; when it has run at full speed for a while it tries one step back up, waiting
+   * longer each time a step up did not hold. Nothing else is ever reduced: no motion, no geometry, no effects.
+   */
+  private adapt(dt: number): void {
+    if (!this.adaptive || dt <= 0 || dt > 0.25 || document.hidden) return;
+    this.lastStep += dt;
+    if (this.lastStep < 1.5) return;
+    const f = 1 / dt;
+    if (f < 50) { this.slowT += dt; this.fastT = 0; } else if (f > 56) { this.fastT += dt; this.slowT = Math.max(0, this.slowT - dt); }
+    let next = this.resScale;
+    if (this.slowT > 1.2 && this.resScale > 0.6) {
+      next = Math.max(0.6, this.resScale - 0.1);
+      if (this.wentUp) this.retry = Math.min(90, this.retry * 2);
+      this.wentUp = false;
+    } else if (this.fastT > this.retry && this.resScale < 1) {
+      next = Math.min(1, this.resScale + 0.1);
+      this.wentUp = true;
+    }
+    if (next !== this.resScale) {
+      this.resScale = next;
+      this.slowT = this.fastT = this.lastStep = 0;
+      this.resize();
+    }
+  }
+  private wentUp = false;
 
   /** Pitcher under a screen point, or null. Tests rays against each pitcher's body spheres. */
   pick(clientX: number, clientY: number, t: number): number | null {
@@ -275,7 +429,7 @@ export class Stage {
 
   /** Render one frame and return it as a PNG data URL. */
   photo(): string {
-    this.renderer.render(this.scene, this.rig.camera);
+    this.draw();
     return this.canvas.toDataURL('image/png');
   }
 }

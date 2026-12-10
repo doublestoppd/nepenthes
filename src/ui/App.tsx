@@ -78,6 +78,10 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
         <Slider label="Light height" value={s.look.lightEl} min={15} max={80} step={1} onChange={(v) => game.setLook({ lightEl: v })} fmt={(v) => `${v}°`} />
         <Slider label="Wind" value={s.look.wind} min={0.3} max={2.5} step={0.05} onChange={(v) => game.setLook({ wind: v })} fmt={(v) => `×${v.toFixed(2)}`} />
         <label className="row">
+          <span>Lens (depth of field, contact shading)</span>
+          <input type="checkbox" checked={s.look.lens !== false} onChange={(e) => game.setLook({ lens: e.target.checked })} />
+        </label>
+        <label className="row">
           <span>Time of day</span>
           <input type="range" min={0} max={24} step={0.25} value={s.look.hour ?? s.hour} onChange={(e) => game.setLook({ hour: Number(e.target.value) })} />
           <output>{String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')}</output>
@@ -90,6 +94,7 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
       <Section title="Statistics">
         <dl className="stats">
           <dt>Frame rate</dt><dd>{s.fps.toFixed(0)} fps</dd>
+          <dt>Resolution</dt><dd>{Math.round(s.res * 100)}%</dd>
           <dt>Draw calls</dt><dd>{s.calls}</dd>
           <dt>Triangles drawn</dt><dd>{(s.triangles / 1000).toFixed(0)}k</dd>
           <dt>Plant triangles</dt><dd>{(s.plantTriangles / 1000).toFixed(0)}k</dd>

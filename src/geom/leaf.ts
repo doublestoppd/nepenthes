@@ -158,7 +158,8 @@ export function buildLeaf(
       const hw = leafHalfWidth(shape, t, pose);
       const P = m.p[j]!, S = m.s[j]!, N = m.n[j]!;
       // each half lifts by the trough angle; flatter toward the margin
-      const ang = trough * (1 - 0.35 * as);
+      // a V at the midrib that opens out toward the margin
+      const ang = trough * (1.2 - 0.6 * as);
       const lat = hw * as * Math.cos(ang) * Math.sign(sx);
       let up = hw * as * Math.sin(ang);
       const env = Math.sin(Math.PI * Math.min(1, t * 1.15)) * open;
@@ -170,7 +171,8 @@ export function buildLeaf(
       up -= hw * 0.07 * smoothstep(0.82, 1, as) * open;
       return [P[0] + S[0] * lat + N[0] * up, P[1] + S[1] * lat + N[1] * up, P[2] + S[2] * lat + N[2] * up];
     },
-    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments] },
+    // local.x carries the half-width, for the shader's wilting and withering curl
+    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments], local: (_i, j) => [leafHalfWidth(shape, j / segments, pose), 0, 0] },
   );
   b.setOrgan(start, b.nv, organRow);
   const w = nu + 1;

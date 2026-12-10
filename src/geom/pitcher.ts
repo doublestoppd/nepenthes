@@ -164,7 +164,10 @@ export class PitcherForm {
       const phi = phi0 + (a / vb) * this.shape.bendAngle;
       return [0, (centre[1] - Rb * Math.cos(phi)) * H, (centre[2] - hip * Rb * Math.sin(phi)) * H];
     }
-    return [0, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb) * H];
+    // the body is never a straight tube: it leans a little, to one side and fore or aft, and comes back under the mouth
+    const s = (a - vb) / (1 - vb), bow = Math.sin(Math.PI * clamp(s, 0, 1)), q = this.seed;
+    const lx = ((q % 11) / 10 - 0.5) * 0.07, lz = ((q % 7) / 6 - 0.5) * 0.09 - hip * 0.02;
+    return [lx * bow * H, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb + lz * bow) * H];
   }
   tangent(a: number): Vec3 {
     if (a < this.vb) {
@@ -187,7 +190,8 @@ export class PitcherForm {
     const env = smoothstep(0.08, 0.3, a) * (1 - smoothstep(0.7, 0.92, a));
     if (env > 0) {
       const th = u * 6.2832, q = this.seed % 628;
-      r *= 1 + env * (0.035 * Math.cos(th) + 0.032 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.018 * Math.sin(3 * th + q * 0.023 - a * 4));
+      // (fuller in front, flatter behind, a little compressed from side to side)
+      r *= 1 + env * (0.06 * Math.cos(th) + 0.03 * Math.cos(2 * th) + 0.034 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.02 * Math.sin(3 * th + q * 0.023 - a * 4));
     }
     if (this.wither > 0) {
       const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
@@ -203,7 +207,10 @@ export class PitcherForm {
   rimOffset(theta: number): number {
     const c = Math.cos(theta);
     const back = (1 - c) * 0.5;
-    return -this.tiltM * c + this.shape.neck * Math.pow(back, 5);
+    // the rim is not a plane: it sags at the sides between the front lip and the neck, more on one side than the other
+    const sn = Math.sin(theta), q = this.seed;
+    const sag = 0.024 * sn * sn * (1 + 0.5 * sn * ((q % 5) / 2 - 1));
+    return -this.tiltM * c + this.shape.neck * Math.pow(back, 5) - sag * (1 - this.closed);
   }
   /** Axis fraction of grid vertex at ring fraction v and angle theta. */
   ringA(v: number, theta: number): number {
@@ -232,7 +239,7 @@ export class PitcherForm {
     const s = this.shape;
     const back = (1 - Math.cos(theta)) * 0.5;
     const unroll = mix(0.3, 1, smoothstep(0.7, 1, this.pose.grow)) * mix(0.75, 1, clamp01(this.pose.lidOpen));
-    const neckTaper = 1 - 0.55 * Math.pow(back, 6);
+    const neckTaper = (1 - 0.55 * Math.pow(back, 6)) * (1 + 0.1 * Math.sin(2 * theta + (this.seed % 63) * 0.1));
     return s.periWidth * this.H * (1 + s.periWiden * back) * neckTaper * unroll * (1 - 0.85 * this.closed) * (1 - 0.4 * this.wither);
   }
 }

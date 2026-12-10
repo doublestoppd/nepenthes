@@ -48,6 +48,8 @@ export interface Snapshot {
   look: LookSettings;
   hour: number;
   fps: number;
+  /** fraction of full resolution the picture is being rendered at */
+  res: number;
   calls: number;
   triangles: number;
   plantTriangles: number;
@@ -90,6 +92,8 @@ export class Game {
     // ?demo=1&seed=7&day=90&hour=14 shows a pre-grown plant without touching the saved game (used for screenshots)
     const q = new URLSearchParams(location.search);
     this.demo = q.has('demo');
+    if (this.demo) this.stage.adaptive = false;
+    if (q.get('lens') === '0') this.stage.look.lens = false;
     const saved = this.demo ? null : this.load();
     if (this.demo) {
       this.plant = createPlant(Number(q.get('seed') ?? 7));
@@ -170,6 +174,8 @@ export class Game {
     else if (this.follow) this.stage.rig.frameAll();
     const selRow = this.selected !== null ? (findPitcher(this.plant, this.selected)?.pitcher.row ?? -10) : -10;
     this.sound.daylight = this.stage.daylight;
+    const cr = this.plant.care;
+    this.stage.dry = cr.carefree ? 0 : Math.min(1, Math.max(0, (0.38 - cr.water) / 0.3));
     this.stage.frame(dt, this.plant, viewT, selRow);
     this.sinceSnap += dt;
     this.sinceSave += dt;
@@ -232,6 +238,7 @@ export class Game {
       look: this.stage.look,
       hour: this.stage.hour,
       fps: this.stage.fps,
+      res: this.stage.resScale,
       calls: info.calls,
       triangles: info.triangles,
       plantTriangles: this.stage.plant.stats.triangles,

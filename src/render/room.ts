@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, potRadiusAt, trellisBars } from '../engine/world';
 
 const W = WORLD;
+const NOISE = 'float th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }\nfloat gH; float gR;\nvec3 bumpN(vec3 N, vec3 vp, float h) { vec3 dpx = dFdx(vp), dpy = dFdy(vp); float dhx = dFdx(h), dhy = dFdy(h); vec3 r1 = cross(dpy, N), r2 = cross(N, dpx); float det = dot(dpx, r1); return normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2)); }';
 export const WINDOW = { halfW: 0.78, sill: -0.38, spring: 0.98, z: W.wallZ };
 
 function bar(a: THREE.Vector3, b: THREE.Vector3, r: number, sides = 8): THREE.BufferGeometry {
@@ -219,6 +220,7 @@ export interface SkyUniforms {
   uSunPos: { value: THREE.Vector2 };
   uSunGlow: { value: THREE.Color };
   uNight: { value: number };
+  uTime: { value: number };
 }
 
 function skyMaterial(u: SkyUniforms): THREE.ShaderMaterial {
@@ -227,7 +229,7 @@ function skyMaterial(u: SkyUniforms): THREE.ShaderMaterial {
     vertexShader: /* glsl */ `varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */ `
 varying vec2 vP;
-uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uGround; uniform vec2 uSunPos; uniform vec3 uSunGlow; uniform float uNight;
+uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uGround; uniform vec2 uSunPos; uniform vec3 uSunGlow; uniform float uNight; uniform float uTime;
 float h(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void main() {
@@ -245,13 +247,34 @@ void main() {
   vec2 so = fract(sg) - 0.5 - (vec2(h(sp + 3.1), h(sp + 7.7)) - 0.5) * 0.6;
   float st = step(0.93, h(sp)) * smoothstep(0.012, 0.0, dot(so, so)) * uNight * smoothstep(0.2, 1.4, y);
   col += vec3(st) * (0.4 + 0.6 * h(sp + 1.3));
-  // far hills and a soft, out-of-focus garden
-  float hill = -0.35 + 0.28 * n(vec2(p.x * 0.5 + 9.0, 0.0)) + 0.08 * n(vec2(p.x * 2.0, 4.0));
-  vec3 hillCol = mix(uGround, uHorizon, 0.55);
-  col = mix(col, hillCol, smoothstep(hill + 0.06, hill - 0.02, y));
-  float trees = -0.62 + 0.55 * n(vec2(p.x * 1.3 + 2.0, 1.0)) + 0.22 * n(vec2(p.x * 4.5, 7.0));
-  vec3 treeCol = uGround * (0.55 + 0.5 * n(p * 5.0));
-  col = mix(col, treeCol, smoothstep(trees + 0.1, trees - 0.05, y));
+  // beyond the glass: a garden far out of focus. Tree masses, then big soft leaves, then discs of light where the
+  // sun finds a way through, all drifting a little.
+  float day = 1.0 - uNight;
+  float canopy = 1.9 - 1.3 * n(vec2(p.x * 0.45 + 4.0, 0.3)) - 0.5 * n(vec2(p.x * 1.4, 2.0));
+  float far = smoothstep(canopy + 0.5, canopy - 0.3, y - 0.9 + 1.2 * n(p * 0.8 + 11.0));
+  vec3 farCol = mix(uGround, uHorizon, 0.3) * (0.6 + 0.7 * n(p * 1.7 + 3.0));
+  col = mix(col, farCol * 0.8, far * 0.95);
+  float mid = n(p * 1.3 + vec2(uTime * 0.01, 0.0)) * 0.55 + n(p * 2.9 + 5.0) * 0.45;
+  float midMask = smoothstep(0.34, 0.58, mid + 0.4 * smoothstep(1.8, -0.6, y) - 0.06);
+  vec3 midCol = mix(uGround * vec3(0.3, 0.5, 0.3), uGround * vec3(1.5, 1.8, 0.8), smoothstep(0.25, 0.75, n(p * 2.2 + 17.0))) * (0.6 + 0.7 * n(p * 4.3));
+  col = mix(col, midCol, midMask);
+  // near leaves: a few large dark shapes at the edges
+  float nearM = smoothstep(0.55, 0.7, n(p * vec2(0.9, 0.7) + 23.0) + 0.3 * smoothstep(0.9, 1.9, abs(p.x)) - 0.25 * smoothstep(-0.5, 1.5, y));
+  col = mix(col, uGround * vec3(0.4, 0.6, 0.35) * (0.6 + 0.5 * n(p * 3.0)), nearM * 0.8);
+  // bokeh: soft discs, mostly warm light, a few flowers low down
+  for (int k = 0; k < 2; k++) {
+    float sc = k == 0 ? 2.4 : 4.1;
+    vec2 g = p * sc + float(k) * 13.7, ip = floor(g);
+    vec2 o = fract(g) - 0.5 - (vec2(h(ip + 1.1), h(ip + 5.3)) - 0.5) * 0.5;
+    float r = 0.09 + 0.14 * h(ip + 9.1);
+    float disc = smoothstep(r, r * 0.8, length(o)) * step(0.62, h(ip + 2.7));
+    float tw = 0.6 + 0.4 * sin(uTime * (0.5 + h(ip)) + h(ip + 4.0) * 6.28);
+    vec3 dc = h(ip + 7.7) > 0.85 && y < 0.5 ? vec3(1.0, 0.45, 0.6) : uSunGlow * vec3(1.1, 1.2, 0.7) + uGround * 1.2;
+    col += dc * disc * tw * 0.16 * day * (midMask * 0.7 + far * 0.5);
+  }
+  // shafts of sun through the haze
+  float shaft = n(vec2((p.x - uSunPos.x) * 2.2 + (p.y - uSunPos.y) * 1.1, 0.5 + uTime * 0.02));
+  col += uSunGlow * smoothstep(0.45, 0.9, shaft) * 0.35 * day * smoothstep(3.0, 0.3, length(p - uSunPos));
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -369,23 +392,116 @@ export function buildRoom(): Room {
     uSunPos: { value: new THREE.Vector2(0.5, 1.5) },
     uSunGlow: { value: new THREE.Color(1, 0.9, 0.7) },
     uNight: { value: 0 },
+    uTime: { value: 0 },
   };
   const skyMesh = new THREE.Mesh(new THREE.PlaneGeometry(9, 7), skyMaterial(sky));
   skyMesh.position.set(0, 0.6, W.wallZ - 2.2);
   group.add(skyMesh);
 
+  // the glass: misted with condensation, clear where drops have gathered and run
+  const glass = new THREE.Mesh(
+    new THREE.PlaneGeometry(WINDOW.halfW * 2, WINDOW.spring + WINDOW.halfW - WINDOW.sill),
+    new THREE.ShaderMaterial({
+      uniforms: sky as unknown as Record<string, THREE.IUniform>,
+      transparent: true,
+      depthWrite: false,
+      vertexShader: /* glsl */ `varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */ `
+varying vec2 vP;
+uniform vec3 uHorizon; uniform vec3 uSunGlow; uniform float uNight; uniform float uTime;
+float h(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  vec2 p = vP;
+  // mist lies thicker low on the glass and in soft patches
+  float fog = 0.2 + 0.3 * n(p * 2.3 + 1.0) + 0.2 * n(p * 7.0) + 0.25 * smoothstep(0.6, -0.9, p.y);
+  // runs: narrow clear tracks where a drop has slid down, each starting at its own height
+  float col_ = floor(p.x * 55.0);
+  float runTop = h(vec2(col_, 3.0)) * 2.6 - 0.9;
+  float run = step(0.8, h(vec2(col_, 7.0))) * smoothstep(0.5, 0.2, abs(fract(p.x * 55.0 + 0.3 * sin(p.y * 9.0 + col_)) - 0.5)) * step(p.y, runTop) * smoothstep(runTop - 1.1, runTop - 0.2, p.y);
+  // drops: small lenses, bright on one edge, with a clear halo
+  vec2 g = p * vec2(70.0, 60.0), ip = floor(g);
+  vec2 o = fract(g) - 0.5 - (vec2(h(ip + 1.3), h(ip + 6.1)) - 0.5) * 0.7;
+  float rr = 0.05 + 0.2 * h(ip + 2.2) * h(ip + 8.8);
+  float has = step(0.74, h(ip + 4.4));
+  float drop = smoothstep(rr, rr * 0.7, length(o)) * has;
+  float glint = smoothstep(rr * 0.5, rr * 0.2, length(o - vec2(-0.3, 0.35) * rr)) * has;
+  fog *= 1.0 - 0.75 * max(run, drop);
+  float day = 1.0 - uNight;
+  vec3 c = mix(uHorizon, vec3(1.0), 0.25) * (0.2 + 0.6 * day) + uSunGlow * 0.2;
+  float a = clamp(fog * 0.26, 0.0, 0.42) + glint * 0.5;
+  c += glint * (uSunGlow + 0.3) * 1.5;
+  c *= 1.0 - 0.25 * drop * (1.0 - glint);
+  gl_FragColor = vec4(c, a * (0.3 + 0.7 * day));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    }),
+  );
+  glass.position.set(0, (WINDOW.sill + WINDOW.spring + WINDOW.halfW) / 2, W.wallZ - 0.06);
+  glass.renderOrder = 1;
+  group.add(glass);
+  // sun shafts hanging in the humid air between the window and the plant
+  const shaftU = { uSunDir: roomUniforms.uSunDir, uSunCol: roomUniforms.uSunCol, uTime: sky.uTime };
+  const shafts = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.6, 2.9),
+    new THREE.ShaderMaterial({
+      uniforms: shaftU as unknown as Record<string, THREE.IUniform>,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `varying vec2 vP; void main() { vP = position.xy + vec2(0.0, 0.25); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */ `
+varying vec2 vP;
+uniform vec3 uSunDir; uniform vec3 uSunCol; uniform float uTime;
+float h(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  // light comes in through the window and travels down and across, opposite to the sun
+  vec2 r = normalize(vec2(-uSunDir.x, -max(uSunDir.y, 0.15)));
+  vec2 q = vec2(-r.y, r.x);
+  float across = dot(vP - vec2(0.0, 0.6), q), along = dot(vP - vec2(0.0, 0.6), r);
+  float beams = n(vec2(across * 5.0, uTime * 0.03)) * 0.6 + n(vec2(across * 13.0 + 4.0, uTime * 0.05)) * 0.4;
+  beams = smoothstep(0.42, 0.8, beams);
+  float inWin = smoothstep(0.85, 0.45, abs(across)) * smoothstep(-0.9, 0.1, along) * smoothstep(2.2, 0.4, along);
+  float edge = smoothstep(1.8, 1.2, abs(vP.x)) * smoothstep(1.45, 0.9, abs(vP.y - 0.25));
+  float motes = 0.85 + 0.3 * n(vP * 9.0 + uTime * 0.05);
+  gl_FragColor = vec4(uSunCol * beams * inWin * edge * motes * 0.011 * smoothstep(0.02, 0.3, uSunDir.y), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    }),
+  );
+  shafts.position.set(0, 0.35, W.wallZ + 0.12);
+  shafts.renderOrder = 2;
+  group.add(shafts);
+
   // stand, pot
+  // wrought iron that has stood in a damp room for years: paint gone dull, rust in the joints and low down
   const iron = new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.52, metalness: 0.75 });
+  iron.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOPos = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\n' + NOISE)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vec2(vOPos.x + vOPos.z * 0.7, vOPos.y); float big = tn(q * vec2(31.0, 7.0)) * 0.6 + tn(q * vec2(67.0, 19.0) + 4.0) * 0.4; float fine = tn(q * 260.0) * 0.5 + tn(q.yx * 610.0) * 0.5; gR = smoothstep(0.66, 0.84, big + 0.22 * (fine - 0.5) + 0.14 * smoothstep(0.2, -1.2, vOPos.y)); vec3 rust = mix(vec3(0.09, 0.035, 0.015), vec3(0.24, 0.1, 0.04), fine); diffuseColor.rgb = mix(diffuseColor.rgb * (0.7 + 0.6 * fine), rust, gR); gH = fine * (0.0001 + 0.0003 * gR) * (1.0 - smoothstep(0.15, 0.5, fwidth(q.x * 260.0))); }')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness + 0.25 * (gH * 900.0 - 0.3), 0.95, gR);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * (1.0 - 0.9 * gR);')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumpN(normal, -vViewPosition, gH);');
+  };
   const stand = new THREE.Mesh(buildStand(), iron);
   stand.castShadow = stand.receiveShadow = true;
   group.add(stand);
   const { pot, soil } = buildPot();
   const terracotta = new THREE.MeshStandardMaterial({ color: 0xb4633c, roughness: 0.88, side: THREE.DoubleSide });
+  // old terracotta: salts bloom white where water evaporates through the wall, algae greens the damp parts, and the
+  // surface is pitted and gritty
   terracotta.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOPos = position;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\nfloat th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }')
-      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vOPos.xz * 42.0 + vOPos.y * vec2(31.0, 17.0); float n1 = tn(q) * 0.6 + tn(q * 3.7) * 0.4; float stain = smoothstep(0.55, 0.9, tn(vOPos.xz * 11.0 + vOPos.y * vec2(5.0, 9.0))); diffuseColor.rgb *= 0.82 + 0.3 * n1; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.72, 0.62), stain * 0.28 * smoothstep(-0.16, -0.02, vOPos.y)); }');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\n' + NOISE)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{ float ang = atan(vOPos.z, vOPos.x); vec2 q = vec2(ang * 0.11, vOPos.y); float grit = tn(q * 420.0) * 0.5 + tn(q * 1100.0 + 7.0) * 0.5; float n1 = tn(q * 36.0) * 0.6 + tn(q * 110.0) * 0.4; float big = tn(q * 9.0 + 3.0) * 0.6 + tn(q * 21.0) * 0.4; float hy = smoothstep(-0.17, -0.02, vOPos.y); diffuseColor.rgb *= 0.72 + 0.4 * n1; diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.25, 0.6, big + 0.3 * hy)); float salt = smoothstep(0.5, 0.78, big * 0.7 + n1 * 0.45 + 0.12 * sin(vOPos.y * 60.0)) * (0.5 + 0.5 * grit); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.7, 0.62), salt * 0.7); float algae = smoothstep(0.55, 0.8, tn(q * 14.0 + 20.0) * 0.7 + n1 * 0.3 + 0.3 * smoothstep(-0.06, -0.17, vOPos.y) + 0.2 * smoothstep(-0.04, -0.015, vOPos.y)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.22, 0.07) * (0.6 + 0.8 * grit), algae * 0.65); gR = 0.8 + 0.2 * grit - 0.1 * algae; float gf = 1.0 - smoothstep(0.15, 0.5, fwidth(q.y * 420.0)); gH = 0.00012 * grit * gf + 0.0003 * n1 * (1.0 - smoothstep(0.1, 0.4, fwidth(q.y * 36.0))) + 0.0002 * salt * gf; }')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumpN(normal, -vViewPosition, gH);');
   };
   const potMesh = new THREE.Mesh(pot, terracotta);
   potMesh.castShadow = potMesh.receiveShadow = true;
@@ -395,8 +511,10 @@ export function buildRoom(): Room {
   soilMat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOPos = position;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\nfloat th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }')
-      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vOPos.xz; float tuft = tn(q * 38.0) * 0.6 + tn(q * 90.0 + 3.0) * 0.4; float fibre = tn(q * vec2(420.0, 160.0)) * 0.5 + tn(q.yx * vec2(380.0, 140.0) + 9.0) * 0.5; float moss = smoothstep(0.38, 0.62, tuft); vec3 peat = vec3(0.055, 0.036, 0.022) * (0.6 + 0.9 * fibre); vec3 sph = mix(vec3(0.3, 0.27, 0.13), vec3(0.2, 0.26, 0.09), tn(q * 21.0 + 5.0)) * (0.55 + 0.75 * fibre); diffuseColor.rgb = mix(peat, sph, moss) * (0.75 + 0.25 * smoothstep(0.2, 0.7, tuft)); }');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\n' + NOISE)
+      // live sphagnum is a carpet of little star-shaped heads, pale green to straw, over darker strands; peat shows between
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vOPos.xz; float tuft = tn(q * 38.0) * 0.6 + tn(q * 90.0 + 3.0) * 0.4; float fibre = tn(q * vec2(420.0, 160.0)) * 0.5 + tn(q.yx * vec2(380.0, 140.0) + 9.0) * 0.5; vec2 g = q * 230.0, ip = floor(g); float f1 = 9.0; vec2 nr = vec2(0.0); float id = 0.0; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 o = vec2(float(x), float(y)); vec2 r = vec2(th(ip + o), th(ip + o + 19.0)); vec2 d = o + 0.15 + 0.7 * r - fract(g); float dd = dot(d, d); if (dd < f1) { f1 = dd; nr = d; id = r.x; } } float rad = sqrt(f1); float star = 0.75 + 0.25 * cos(atan(nr.y, nr.x) * 7.0 + id * 6.28); float head = smoothstep(0.5 * star, 0.1, rad); float moss = smoothstep(0.3, 0.5, tuft); vec3 peat = vec3(0.05, 0.033, 0.02) * (0.6 + 0.9 * fibre); vec3 sph = mix(mix(vec3(0.34, 0.3, 0.13), vec3(0.2, 0.3, 0.08), tn(q * 21.0 + 5.0)), vec3(0.5, 0.42, 0.2), step(0.8, id) * 0.6) * (0.35 + 0.9 * head) * (0.8 + 0.3 * fibre); diffuseColor.rgb = mix(peat, sph, moss) * (0.75 + 0.25 * smoothstep(0.2, 0.7, tuft)); gH = moss * head * 0.0016 + 0.0003 * fibre; }')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumpN(normal, -vViewPosition, gH);');
   };
   const soilMesh = new THREE.Mesh(soil, soilMat);
   soilMesh.receiveShadow = true;

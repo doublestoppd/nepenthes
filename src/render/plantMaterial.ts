@@ -24,6 +24,7 @@ export interface PlantUniforms {
   uDapple: { value: number };
   uDapT: { value: number };
   uWet: { value: number };
+  uDry: { value: number };
 }
 
 export class LookTable {
@@ -57,6 +58,8 @@ attribute vec3 aLocal;
 attribute vec4 aMeta;
 attribute vec3 aSwayPos;
 varying vec3 vWorldP;
+uniform highp sampler2D uLook;
+uniform float uDry;
 uniform float uWindTime;
 uniform float uWindAmp;
 varying vec3 vLocal;
@@ -69,6 +72,14 @@ vec3 windField(vec3 p, float t) {
 }
 `;
 const VERT_BEGIN = /* glsl */ `
+if (aMeta.y > 1.5 && aMeta.y < 2.5) {
+  // a thirsty leaf lets its margins hang; a dying one rolls them right under. The midrib stays put, so every joint holds.
+  float sen = clamp(texelFetch(uLook, ivec2(5, int(aMeta.x + 0.5)), 0).x, 0.0, 1.0);
+  float as = abs(uv.x * 2.0 - 1.0);
+  float curl = uDry * 0.55 + sen * 0.9;
+  float ripple = 1.0 + 0.25 * sin(uv.y * 17.0 + aMeta.x) * sen;
+  transformed -= normal * aLocal.x * as * as * curl * 0.75 * ripple;
+}
 {
   vec3 wf = windField(aSwayPos, uWindTime) * uWindAmp;
   vec3 rel = transformed - aSwayPos;
@@ -97,7 +108,7 @@ varying vec3 vLocal;
 varying vec4 vMeta;
 varying vec2 vPUv;
 
-float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK; float gAO; vec3 gTint;
+float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK; float gAO; vec3 gTint; float gCoat;
 vec2 gNear;
 
 float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -207,7 +218,7 @@ void plantSurface() {
   float pYouth = max(-t5.x, 0.0);
   vec3 brown = vec3(0.105, 0.05, 0.018);
   vec3 straw = vec3(0.42, 0.3, 0.1);
-  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3);
+  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3); gCoat = 0.0;
   float micro = h12(floor(vPUv * vec2(900.0, 900.0)));
   if (part < 0.5) { // stem
     vec4 t7 = lookTexel(7, row);
@@ -227,11 +238,26 @@ void plantSurface() {
     gBump = wood * 0.0004 * (streak + 0.5 * fine) + (1.0 - wood) * 0.00006 * fine;
     gRimK = 0.5;
     gAO = 1.0 - 0.3 * node;
+    if (wood > 0.02) {
+      // old wood: bark in long plates between dark fissures, paler where it weathers, with lichen on the oldest parts
+      vec2 bp = vec2(vPUv.x * 5.0, vPUv.y * 9.0);
+      float bFade = 1.0 - smoothstep(0.25, 0.7, fwidth(bp.x) + fwidth(bp.y));
+      vec4 bw = worley(bp + 0.35 * (streak - 0.5), 5.0);
+      float crack = (1.0 - smoothstep(0.03, 0.16, bw.y - bw.x)) * bFade;
+      gAlbedo = mix(gAlbedo, gAlbedo * (0.75 + 0.6 * bw.z) + 0.03 * bw.w, wood * bFade);
+      gAlbedo *= 1.0 - 0.6 * crack * wood;
+      float old = smoothstep(t7.x + t7.y * 1.5, t7.x + t7.y * 4.0, age);
+      float lichen = smoothstep(0.62, 0.72, pnoise(vec2(vPUv.x * 3.0 + 1.7, vPUv.y * 2.3), 3.0) + 0.1 * fine) * old;
+      gAlbedo = mix(gAlbedo, vec3(0.42, 0.47, 0.36) * (0.7 + 0.5 * fine), lichen * 0.7);
+      gBump += wood * (0.0009 * (1.0 - crack) * (0.6 + 0.4 * bw.z) * bFade);
+      gRough = mix(gRough, 0.95, wood);
+    }
   } else if (part < 1.5) { // tendril
     // midrib colour under the leaf, grading into the tendril's own colour beyond the tip
     gAlbedo = mix(lookTexel(2, row).rgb * 0.8, lookTexel(4, row).rgb, clamp(vLocal.x, 0.0, 1.0)) * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
     gAlbedo = mix(gAlbedo, brown, smoothstep(0.1, 0.9, sen));
     gRough = mix(0.7, 0.95, sen) + 0.1 * (micro - 0.5);
+    gCoat = 0.05 * (1.0 - sen);
   } else if (part < 2.5) { // leaf blade
     vec4 t2 = lookTexel(2, row);
     float s = vPUv.x * 2.0 - 1.0, as = abs(s), t = vPUv.y;
@@ -294,6 +320,7 @@ void plantSurface() {
     float thin = (0.72 + 0.4 * smoothstep(0.15, 1.0, as)) * (1.0 + 0.35 * youth) * (0.85 + 0.3 * n0);
     gTrans = mix(thin * (1.0 - 0.88 * mr) * (1.0 - 0.6 * vein) * (1.0 - 0.3 * net), 0.42 * (1.0 - 0.6 * mr), smoothstep(0.2, 0.8, sl));
     gTint = mix(vec3(0.62, 1.0, 0.3), vec3(1.0, 0.78, 0.42), smoothstep(0.1, 0.6, sl));
+    gCoat = top ? 0.1 * (1.0 - sl) : 0.0;
     gAO = mix(0.42, 1.0, smoothstep(0.0, 0.32, t)) * (top ? mix(0.78, 1.0, smoothstep(0.0, 0.35, as)) : 0.82);
   } else if (part > 9.5) { // flower spike
     vec4 t2 = lookTexel(2, row);
@@ -341,6 +368,7 @@ void plantSurface() {
       // thin walls glow against the light, less so through the dark markings and toward the thick base
       gTrans = 0.3 * (1.0 - 0.65 * m * contrast) * (0.55 + 0.6 * smoothstep(0.2, 1.0, a));
       gAO = mix(0.72, 1.0, smoothstep(1.0, 0.9, a)) * mix(0.8, 1.0, smoothstep(0.0, 0.2, a));
+      gCoat = 0.1;
     } else if (part < 4.5) { // interior
       float depth = vLocal.z;
       float m = patternMask(kind, uvw, cells, aspect, seed + 5.0, density);
@@ -364,6 +392,7 @@ void plantSurface() {
       c *= 0.86 + 0.28 * pnoise(vec2(vPUv.x * 7.0 + seed, 0.5), 7.0);
       gRough = 0.4 - 0.12 * ribH + 0.1 * (micro - 0.5);
       gBump = 0.0005 * ribH * ribFade;
+      gCoat = 0.3;
     } else if (part < 6.5) { // lid top
       float m = patternMask(kind, uvw, cells, aspect, seed + 9.0, density);
       c = mix(t6.rgb, t1.rgb, m * contrast * 0.7);
@@ -411,6 +440,7 @@ void plantSurface() {
       c = mix(c, straw * (0.7 + 0.4 * b2), smoothstep(0.2, 0.6, sl));
       c = mix(c, brown * (0.7 + 1.0 * bn) + 0.04 * straw, smoothstep(0.5, 1.0, sl));
       gRough = mix(gRough, 0.96, smoothstep(0.15, 0.6, sl));
+      gCoat *= 1.0 - smoothstep(0.1, 0.5, sl);
       gBump += 0.0005 * sl * (b2 - 0.5) * (1.0 - smoothstep(0.1, 0.35, fwidth(a * 31.0)));
       if (part < 3.5 || part > 5.5) gTrans = mix(gTrans, 0.4, smoothstep(0.3, 0.8, sl));
     }
@@ -457,6 +487,14 @@ const FRAG_LIGHTS_END = /* glsl */ `
     vec3 tint = pow(gAlbedo, vec3(0.62)) * gTint;
     reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * vb * 0.5 + uKeyCol * tk * vk * dl * 0.24) * mix(0.6, 1.0, gAO);
   }
+  // a thin clear coat (cuticle, or water after misting): a second, tight highlight from the sun on the unbumped surface
+  float coat = gCoat + 0.5 * uWet * step(0.001, gRimK);
+  if (coat > 0.0) {
+    vec3 Hc = normalize(uKeyDir + V);
+    float nh = max(dot(nonPerturbedNormal, Hc), 0.0);
+    float fc = 0.04 + 0.96 * pow(1.0 - max(dot(V, Hc), 0.0), 5.0);
+    reflectedLight.directSpecular += uKeyCol * coat * fc * pow(nh, 380.0) * 60.0 * max(dot(nonPerturbedNormal, uKeyDir), 0.0) * dl * gAO;
+  }
   // rim light
   float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);
   reflectedLight.directSpecular += uRimCol * fres * gRimK * (0.25 + 0.75 * facing) * (1.0 - 0.6 * gRough);
@@ -484,6 +522,7 @@ export function createPlantUniforms(look: LookTable): PlantUniforms {
     uDapple: { value: 0 },
     uDapT: { value: 0 },
     uWet: { value: 0 },
+    uDry: { value: 0 },
   };
 }
 
