@@ -49,6 +49,8 @@ export interface Midrib {
 }
 
 export const LEAF_SEGMENTS = 22;
+/** Lateral stations across the blade (-1..1): closer together at the midrib and the margins, where the surface turns. */
+const ACROSS = [-1, -0.9, -0.66, -0.36, -0.1, 0, 0.1, 0.36, 0.66, 0.9, 1];
 
 /** Sample the midrib: positions and a moving frame (direction, lateral, upper-face normal). */
 export function leafMidrib(shape: LeafShape, place: LeafPlacement, pose: LeafPose, segments = LEAF_SEGMENTS): Midrib {
@@ -104,7 +106,8 @@ export function leafHalfWidth(shape: LeafShape, t: number, pose: LeafPose): numb
   } else {
     const u = (t - pt) / (1 - pt);
     const ex = Math.log(0.5) / Math.log(clamp01(shape.widest) || 0.5);
-    const blade = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, ex))), 0.72);
+    // the blade narrows gradually into the petiole rather than flaring from it
+    const blade = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, ex))), mix(1.7, 0.72, smoothstep(0, 0.5, u)));
     w = pw * (1 - smoothstep(0, 0.6, u)) + blade;
   }
   // smooth the petiole-to-blade corner a little and clasp the stem at the base
@@ -126,7 +129,6 @@ export function buildLeaf(
   pose: LeafPose,
   organRow: number,
   sway: { base: number; tip: number },
-  across = 8,
   segments = LEAF_SEGMENTS,
 ): LeafAnchors {
   const m = leafMidrib(shape, place, pose, segments);
@@ -134,13 +136,15 @@ export function buildLeaf(
   const open = smoothstep(0.15, 0.95, g);
   const trough = mix(1.38, shape.trough, open) + 0.55 * pose.wither;
   const start = b.nv;
-  const nu = across;
+  const nu = ACROSS.length - 1;
+  // the blade sits a little above the midrib, which shows as a groove on top and a keel beneath
+  const groove = 0.0009 + 0.012 * shape.width;
   b.grid(
     nu,
     segments,
     (i, j) => {
       const t = j / segments;
-      const sx = -1 + (2 * i) / nu;
+      const sx = ACROSS[i]!;
       const as = Math.abs(sx);
       const hw = leafHalfWidth(shape, t, pose);
       const P = m.p[j]!, S = m.s[j]!, N = m.n[j]!;
@@ -150,10 +154,14 @@ export function buildLeaf(
       let up = hw * as * Math.sin(ang);
       const env = Math.sin(Math.PI * Math.min(1, t * 1.15)) * open;
       up += shape.wave * shape.width * env * as * as * Math.sin(shape.waveFreq * 6.2832 * t + shape.phase + (sx > 0 ? 0 : 1.7));
+      up += 0.45 * shape.wave * shape.width * env * as * Math.sin(shape.waveFreq * 2.3 * 6.2832 * t + shape.phase * 1.7 + (sx > 0 ? 2.1 : 0));
       up -= pose.wither * hw * 0.25 * as * Math.sin(t * 9 + shape.phase);
+      up += groove * open * smoothstep(0, 0.1, as) * Math.min(1, hw / (0.2 * shape.width + 1e-6));
+      // the margin rolls under slightly
+      up -= hw * 0.07 * smoothstep(0.82, 1, as) * open;
       return [P[0] + S[0] * lat + N[0] * up, P[1] + S[1] * lat + N[1] * up, P[2] + S[2] * lat + N[2] * up];
     },
-    { part: Part.leaf, uv: (i, j) => [i / nu, j / segments] },
+    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments] },
   );
   b.setOrgan(start, b.nv, organRow);
   const w = nu + 1;
@@ -162,7 +170,7 @@ export function buildLeaf(
     const wgt = mix(sway.base, sway.tip, Math.pow(t, 1.4));
     for (let i = 0; i <= nu; i++) {
       const k = start + j * w + i;
-      const sx = Math.abs(-1 + (2 * i) / nu);
+      const sx = Math.abs(ACROSS[i]!);
       b.setSwayFlex(k, wgt * (1 + 0.25 * sx * t));
     }
   }

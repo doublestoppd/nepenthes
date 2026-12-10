@@ -385,12 +385,20 @@ export function buildRoom(): Room {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOPos = position;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\nfloat th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }')
-      .replace('#include <color_fragment>', '#include <color_fragment>\n{ float a = atan(vOPos.z, vOPos.x); vec2 q = vec2(a * 6.0, vOPos.y * 40.0); float n1 = tn(q) * 0.6 + tn(q * 3.7) * 0.4; float stain = smoothstep(0.55, 0.9, tn(vec2(a * 2.0, vOPos.y * 9.0))); diffuseColor.rgb *= 0.82 + 0.3 * n1; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.72, 0.62), stain * 0.28 * smoothstep(-0.16, -0.02, vOPos.y)); }');
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vOPos.xz * 42.0 + vOPos.y * vec2(31.0, 17.0); float n1 = tn(q) * 0.6 + tn(q * 3.7) * 0.4; float stain = smoothstep(0.55, 0.9, tn(vOPos.xz * 11.0 + vOPos.y * vec2(5.0, 9.0))); diffuseColor.rgb *= 0.82 + 0.3 * n1; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.72, 0.62), stain * 0.28 * smoothstep(-0.16, -0.02, vOPos.y)); }');
   };
   const potMesh = new THREE.Mesh(pot, terracotta);
   potMesh.castShadow = potMesh.receiveShadow = true;
   group.add(potMesh);
-  const soilMesh = new THREE.Mesh(soil, new THREE.MeshStandardMaterial({ color: 0x4a3828, roughness: 1 }));
+  // top dressing: dark peat with tufts of pale sphagnum
+  const soilMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+  soilMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOPos = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOPos;\nfloat th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q = vOPos.xz; float tuft = tn(q * 38.0) * 0.6 + tn(q * 90.0 + 3.0) * 0.4; float fibre = tn(q * vec2(420.0, 160.0)) * 0.5 + tn(q.yx * vec2(380.0, 140.0) + 9.0) * 0.5; float moss = smoothstep(0.38, 0.62, tuft); vec3 peat = vec3(0.055, 0.036, 0.022) * (0.6 + 0.9 * fibre); vec3 sph = mix(vec3(0.3, 0.27, 0.13), vec3(0.2, 0.26, 0.09), tn(q * 21.0 + 5.0)) * (0.55 + 0.75 * fibre); diffuseColor.rgb = mix(peat, sph, moss) * (0.75 + 0.25 * smoothstep(0.2, 0.7, tuft)); }');
+  };
+  const soilMesh = new THREE.Mesh(soil, soilMat);
   soilMesh.receiveShadow = true;
   group.add(soilMesh);
   // two spare pots on the lower shelves

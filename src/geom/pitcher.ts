@@ -170,6 +170,13 @@ export class PitcherForm {
     const base = this.profile[0]!;
     const infl = mix(1, this.inflate, smoothstep(0.02, 0.3, a));
     r = base + (r - base) * infl;
+    // no real pitcher is a perfect solid of revolution: a fuller belly in front and a couple of soft lobes,
+    // fading out toward the tendril and the mouth so the rim, peristome and lid are unaffected
+    const env = smoothstep(0.08, 0.3, a) * (1 - smoothstep(0.7, 0.92, a));
+    if (env > 0) {
+      const th = u * 6.2832, q = this.seed % 628;
+      r *= 1 + env * (0.035 * Math.cos(th) + 0.032 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.018 * Math.sin(3 * th + q * 0.023 - a * 4));
+    }
     if (this.wither > 0) {
       const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
       r *= 1 - w * (0.3 + 0.18 * wobble(u, a, this.seed));

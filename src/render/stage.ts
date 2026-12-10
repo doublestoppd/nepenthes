@@ -6,7 +6,6 @@
 //   shadows     one 2048 x 2048 map, one directional light
 //   pixels      device pixel ratio capped at 2, no post-processing passes
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { PlantState } from '../engine/types';
 import { WORLD } from '../engine/world';
 import { AmbientLife } from './life';
@@ -31,6 +30,34 @@ const sstep = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
+
+/**
+ * What the plant reflects: a dim room with the bright window behind it, the lamp overhead and a
+ * soft wall of bounce light in front. Rendered once into the environment map.
+ */
+function buildEnvScene(): THREE.Scene {
+  const s = new THREE.Scene();
+  const basic = (r: number, g: number, b: number) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), side: THREE.DoubleSide });
+  const plane = (w: number, h: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0) => {
+    const q = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+    q.position.set(x, y, z);
+    q.rotation.set(rx, ry, 0);
+    s.add(q);
+  };
+  const wall = basic(0.34, 0.37, 0.33);
+  plane(8, 5, wall, 0, 0.5, -2.6);
+  plane(8, 5, basic(0.42, 0.42, 0.4), 0, 0.5, 4);
+  plane(8, 5, wall, -4, 0.5, 0, 0, Math.PI / 2);
+  plane(8, 5, wall, 4, 0.5, 0, 0, Math.PI / 2);
+  plane(8, 8, basic(0.5, 0.5, 0.48), 0, 3, 0, Math.PI / 2);
+  plane(8, 8, basic(0.3, 0.2, 0.12), 0, -2, 0, Math.PI / 2);
+  // the window: sky above, foliage below
+  plane(2.2, 1.7, basic(4, 4.6, 5.6), 0, 1.5, -2.55);
+  plane(2.2, 1.3, basic(1.6, 2.6, 1.0), 0, 0.0, -2.55);
+  // the lamp
+  plane(0.7, 0.7, basic(10, 8.5, 6.5), 0, 2.9, 0.4, Math.PI / 2);
+  return s;
+}
 
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
@@ -62,7 +89,7 @@ export class Stage {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.background = C(0x0c0d10);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = pmrem.fromScene(buildEnvScene(), 0.03).texture;
     pmrem.dispose();
 
     this.room = buildRoom();
@@ -125,19 +152,22 @@ export class Stage {
     const kd = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     this.key.position.copy(this.key.target.position).addScaledVector(kd, 4);
     lerpC(C(0x8ea6ff), lerpC(C(0xfff1de), C(0xffb878), warm, T), day, this.key.color);
-    this.key.intensity = 0.22 + 2.5 * day;
+    this.key.intensity = 0.42 + 2.8 * day;
     // window light from behind: rim and translucency
     this.back.position.copy(this.back.target.position).addScaledVector(sun.clone().setY(Math.max(0.25, sun.y)), 4);
     lerpC(C(0x7f9cff), sunCol.clone().multiplyScalar(1 / Math.max(day, 0.001)), day, this.back.color);
-    this.back.intensity = 0.3 + 1.7 * day;
+    // most of the window light reaches the plant as translucency and rim (see the plant shader); only a little as plain diffuse,
+    // because this light casts no shadows and would flatten the crown
+    const backFull = 0.3 + 1.7 * day;
+    this.back.intensity = 0.12 + 0.5 * day;
     lerpC(C(0x27365c), lerpC(C(0xdfeaff), C(0xffc9a2), warm, T), day, this.hemi.color);
     lerpC(C(0x0d0f16), C(0x5b4a3a), day, this.hemi.groundColor);
-    this.hemi.intensity = 0.2 + 0.3 * day;
-    this.scene.environmentIntensity = 0.1 + 0.25 * day;
+    this.hemi.intensity = 0.16 + 0.06 * day;
+    this.scene.environmentIntensity = 0.15 + 0.2 * day;
     this.renderer.toneMappingExposure = 1.25 - 0.3 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
-    this.lampLight.intensity = 5.5 * lampOn;
+    this.lampLight.intensity = 3.2 * lampOn;
     this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn;
     this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn, 0.12 + 2.2 * lampOn, 0.14 + 1.7 * lampOn);
     // sky
@@ -159,7 +189,7 @@ export class Stage {
     const view = this.rig.camera.matrixWorldInverse;
     u.uBackDir.value.copy(this.back.position).sub(this.back.target.position).normalize().transformDirection(view);
     u.uKeyDir.value.copy(kd).transformDirection(view);
-    u.uBackCol.value.copy(this.back.color).multiplyScalar(this.back.intensity);
+    u.uBackCol.value.copy(this.back.color).multiplyScalar(backFull);
     u.uKeyCol.value.copy(this.key.color).multiplyScalar(this.key.intensity);
     u.uRimCol.value.copy(this.back.color).multiplyScalar(0.12 + 0.5 * day);
   }

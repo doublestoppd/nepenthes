@@ -9,6 +9,8 @@ export interface TubeOpts {
   vPerMetre?: number;
   /** value written to local.x per point (e.g. birth day of that stretch of stem) */
   localX?: (k: number) => number;
+  /** value written to local.y per point */
+  localY?: (k: number) => number;
   /** sway weight per point */
   sway: (k: number) => number;
   organRow: number;
@@ -70,7 +72,7 @@ export function buildTube(b: MeshBuilder, pts: readonly Vec3[], radii: readonly 
       part: o.part,
       wrapU: true,
       uv: (i, j) => [i / sides, lens[Math.min(j, n - 1)]! * vpm],
-      local: (_i, j) => [o.localX ? o.localX(Math.min(j, n - 1)) : 0, 0, 0],
+      local: (_i, j) => [o.localX ? o.localX(Math.min(j, n - 1)) : 0, o.localY ? o.localY(Math.min(j, n - 1)) : 0, 0],
     },
   );
   b.setOrgan(start, b.nv, o.organRow);

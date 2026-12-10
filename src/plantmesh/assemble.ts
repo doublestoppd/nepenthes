@@ -85,56 +85,68 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
 }
 
 /** Points of an axis up to its growing tip at time t. Each span depends only on nodes that already existed when it was laid down. */
-export function axisPath(axis: Axis, t: number): { pts: Vec3[]; radii: number[]; born: number[] } | null {
+/** Stations along a long internode: closer together near the nodes so their swelling is resolved. */
+const SPAN_U = [0.09, 0.3, 0.5, 0.7, 0.91, 1];
+const SPAN_NODE = [0.5, 0, 0, 0, 0.5, 1];
+
+/**
+ * Points of an axis up to its growing tip at time t. Each span depends only on nodes that already existed when it was laid down.
+ * `node` is 1 at a leaf node and 0 along the internode.
+ */
+export function axisPath(axis: Axis, t: number): { pts: Vec3[]; radii: number[]; born: number[]; node: number[] } | null {
   const tip = axisTip(axis, t);
   if (tip < 0) return null;
   const nodes = axis.nodes;
-  const pts: Vec3[] = [], radii: number[] = [], born: number[] = [];
+  const pts: Vec3[] = [], radii: number[] = [], born: number[] = [], node: number[] = [];
   const kMax = Math.min(nodes.length - 1, Math.floor(tip));
   const frac = tip - kMax;
-  const push = (p: Vec3, r: number, b: number): void => {
+  const push = (p: Vec3, r: number, b: number, nd: number): void => {
     pts.push(p);
     radii.push(r);
     born.push(b);
+    node.push(nd);
   };
-  push(nodes[0]!.pos, nodes[0]!.radius, nodes[0]!.bornAt);
+  push(nodes[0]!.pos, nodes[0]!.radius, nodes[0]!.bornAt, 0.3);
   const spans = frac > 1e-4 && kMax + 1 < nodes.length ? kMax + 1 : kMax;
   for (let k = 0; k < spans; k++) {
     const a = nodes[k]!, b = nodes[k + 1]!;
     const L = dist(a.pos, b.pos);
     const d1 = norm(sub(b.pos, a.pos));
     const d0 = k > 0 ? norm(sub(a.pos, nodes[k - 1]!.pos)) : d1;
-    const sub_ = L > 0.02 ? 5 : 1;
+    const long = L > 0.02;
+    const us = long ? SPAN_U : [1];
     const uEnd = k < kMax ? 1 : frac;
-    for (let s = 1; s <= sub_; s++) {
-      const u = Math.min(uEnd, s / sub_);
+    for (let s = 0; s < us.length; s++) {
+      const u = Math.min(uEnd, us[s]!);
       // cubic Hermite with one-sided tangents (known as soon as the span exists)
       const u2 = u * u, u3 = u2 * u;
       const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
       const p: Vec3 = [0, 0, 0];
       for (let i = 0; i < 3; i++) p[i] = h00 * a.pos[i]! + h10 * L * d0[i]! + h01 * b.pos[i]! + h11 * L * d1[i]!;
-      push(p, mix(a.radius, b.radius, u), mix(a.bornAt, b.bornAt, u));
+      const nd = u < us[s]! ? 0 : long ? SPAN_NODE[s]! : 0.3;
+      push(p, mix(a.radius, b.radius, u) * (long ? 1 + 0.2 * nd : 1), mix(a.bornAt, b.bornAt, u), nd);
       if (u >= uEnd) break;
     }
   }
-  return { pts, radii, born };
+  return { pts, radii, born, node };
 }
 
 export function buildAxis(solid: MeshBuilder, axis: Axis, t: number): void {
   const path = axisPath(axis, t);
   if (!path) return;
-  let { pts, radii, born } = path;
+  let { pts, radii, born, node } = path;
   if (pts.length < 2) {
     // a seedling that has not grown a span yet: a tiny stub so the first leaf has a stem
     const p0 = pts[0]!;
     pts = [[p0[0], p0[1] - 0.004, p0[2]], p0];
     radii = [radii[0]!, radii[0]!];
     born = [born[0]!, born[0]!];
+    node = [0, 0];
   }
   const n = pts.length;
   // young tissue near the tip is slimmer
   const rr = radii.map((r, k) => r * mix(0.55, 1, clamp01((t - born[k]!) / 8)));
-  buildTube(solid, pts, rr, { part: Part.stem, sides: 8, organRow: axis.row, vPerMetre: 1, localX: (k) => born[k]!, sway: (k) => stemSway(pts[k]!), cap: true });
+  buildTube(solid, pts, rr, { part: Part.stem, sides: 10, organRow: axis.row, vPerMetre: 1, localX: (k) => born[k]!, localY: (k) => node[k]!, sway: (k) => stemSway(pts[k]!), cap: true });
   void n;
 }
 
@@ -156,6 +168,7 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       if (!leaf || t < leaf.bornAt || t >= leaf.shedAt) continue;
       const sen = leafSenescence(leaf, t);
       encodeLeafLook(leaf.look, sen, buf);
+      buf[22] = 1 - clamp01((t - leaf.bornAt) / 22);
       // the tendril shares the leaf's row; its colour sits in texel 4
       buf[16] = lin(tc[0]);
       buf[17] = lin(tc[1]);

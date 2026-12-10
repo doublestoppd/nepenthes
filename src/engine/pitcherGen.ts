@@ -46,7 +46,7 @@ export function makePalette(rng: Rng): Palette {
   // body ground colour: greens and yellows are commonest, then reds and creams
   const scheme = rng.weighted(['green', 'yellow', 'red', 'cream', 'dark', 'pink'] as const, [3, 2, 2.2, 1.2, 1, 1]);
   let body: RGB, bodyAlt: RGB, mark: RGB;
-  const leafHue = rng.range(0.24, 0.31);
+  const leafHue = rng.range(0.27, 0.35);
   switch (scheme) {
     case 'green':
       body = hsl(rng.range(0.2, 0.27), rng.range(0.5, 0.72), rng.range(0.36, 0.48));
@@ -97,7 +97,7 @@ export function makePalette(rng: Rng): Palette {
     interior,
     lid: mixRgb(body, bodyAlt, rng.range(0, 0.5)),
     leaf,
-    leafUnder: mixRgb(hsl(leafHue - 0.02, 0.45, 0.42), rng.chance(0.25) ? hsl(0.98, 0.45, 0.35) : leaf, 0.35),
+    leafUnder: mixRgb(hsl(leafHue - 0.02, 0.45, 0.36), rng.chance(0.25) ? hsl(0.98, 0.45, 0.35) : leaf, 0.35),
     midrib: rng.chance(0.3) ? hsl(rng.range(0.97, 1.03), 0.55, 0.42) : hsl(leafHue - 0.06, 0.6, 0.58),
     stem: hsl(leafHue - 0.03, 0.5, 0.33),
     wood: hsl(rng.range(0.06, 0.1), rng.range(0.3, 0.45), rng.range(0.22, 0.3)),

@@ -85,7 +85,7 @@ varying vec3 vLocal;
 varying vec4 vMeta;
 varying vec2 vPUv;
 
-float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK;
+float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK; float gAO;
 vec2 gNear;
 
 float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -188,7 +188,7 @@ void plantSurface() {
   float sen = t5.x;
   vec3 brown = vec3(0.105, 0.05, 0.018);
   vec3 straw = vec3(0.42, 0.3, 0.1);
-  gBump = 0.0; gTrans = 0.0; gRimK = 1.0;
+  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0;
   float micro = h12(floor(vPUv * vec2(900.0, 900.0)));
   if (part < 0.5) { // stem
     vec4 t7 = lookTexel(7, row);
@@ -200,9 +200,14 @@ void plantSurface() {
     vec3 w = t1.rgb * (0.6 + 0.5 * streak + 0.3 * fine);
     gAlbedo = mix(g, w, wood);
     gAlbedo = mix(gAlbedo, brown, sen);
-    gRough = mix(0.5, 0.92, wood);
-    gBump = wood * 0.0004 * (streak + 0.5 * fine);
+    // nodes: a darker, slightly corky ring where each leaf joins
+    float node = vLocal.y;
+    gAlbedo *= 1.0 - 0.38 * node * (0.6 + 0.4 * fine);
+    gAlbedo = mix(gAlbedo, t1.rgb * 0.55, node * 0.35 * (1.0 - wood));
+    gRough = mix(0.42, 0.92, wood) + 0.2 * node;
+    gBump = wood * 0.0004 * (streak + 0.5 * fine) + (1.0 - wood) * 0.00006 * fine;
     gRimK = 0.5;
+    gAO = 1.0 - 0.3 * node;
   } else if (part < 1.5) { // tendril
     gAlbedo = lookTexel(4, row).rgb * (0.9 + 0.2 * pnoise(vec2(vPUv.x * 6.0, vPUv.y * 60.0), 6.0));
     gAlbedo = mix(gAlbedo, brown, smoothstep(0.1, 0.9, sen));
@@ -211,25 +216,39 @@ void plantSurface() {
     vec4 t2 = lookTexel(2, row);
     float s = vPUv.x * 2.0 - 1.0, as = abs(s), t = vPUv.y;
     float seed = lookTexel(3, row).a;
+    float youth = t5.z;
+    bool top = gl_FrontFacing;
     float n1 = pfbm(vec2(vPUv.x * 3.0, t * 14.0 + seed), 64.0);
-    vec3 c = gl_FrontFacing ? t0.rgb : t1.rgb;
-    c *= 0.86 + 0.28 * n1;
-    float mr = 1.0 - smoothstep(0.02, 0.05 + 0.03 * (1.0 - t), as);
-    float lv = 0.0;
-    lv = max(lv, 1.0 - aastep(0.014, abs(as - 0.33)));
-    lv = max(lv, 1.0 - aastep(0.012, abs(as - 0.6)));
-    lv = max(lv, 1.0 - aastep(0.01, abs(as - 0.83)));
-    float pv = abs(fract(t * 34.0 - as * 6.0) - 0.5) * 2.0;
-    float pin = (1.0 - aastep(0.08, pv)) * smoothstep(0.03, 0.15, as);
-    c = mix(c, t2.rgb, mr * 0.9);
-    c = mix(c, mix(c, t2.rgb, 0.55), max(lv * 0.55, pin * 0.22));
+    float n2 = pfbm(vec2(vPUv.x * 11.0 + seed, t * 52.0), 64.0);
+    vec3 c = top ? t0.rgb : t1.rgb;
+    // a young leaf is paler and yellower; it deepens as it hardens
+    c = mix(c, c * vec3(1.5, 1.45, 0.75) + vec3(0.012, 0.02, 0.0), youth * 0.6);
+    c *= 0.78 + 0.44 * n1;
+    c *= 0.93 + 0.14 * n2;
+    c = mix(c, c * vec3(1.25, 1.12, 0.6), smoothstep(0.7, 1.0, as) * 0.4 * (0.4 + n1));
+    // midrib, long nerves running with the margin, oblique cross veins, and a fine net between them
+    float mr = 1.0 - smoothstep(0.015, 0.05 + 0.03 * (1.0 - t), as);
+    float lvx = as * 3.4 + 0.07 * sin(t * 9.0 + seed);
+    float lv = (1.0 - smoothstep(0.03, 0.1, abs(fract(lvx) - 0.5))) * smoothstep(0.1, 0.28, as) * (1.0 - smoothstep(0.88, 1.0, as));
+    float pvx = t * 46.0 - as * 7.0 + 0.7 * pnoise(vec2(as * 4.0, t * 23.0 + seed), 64.0);
+    float pvFade = 1.0 - smoothstep(0.2, 0.6, fwidth(pvx));
+    float pv = (1.0 - smoothstep(0.04, 0.16, abs(fract(pvx) - 0.5))) * smoothstep(0.04, 0.15, as) * pvFade;
+    float vein = max(lv * 0.8, pv * 0.5);
+    c = mix(c, t2.rgb, mr * (top ? 0.8 : 0.9));
+    c = mix(c, mix(c, t2.rgb, 0.5), vein * (top ? 0.3 : 0.6));
     float sl = clamp(sen * 1.9 - (1.0 - t) * 0.55 - (1.0 - as) * 0.25 + 0.35 * (n1 - 0.5), 0.0, 1.0);
     c = mix(c, straw, smoothstep(0.0, 0.5, sl));
     c = mix(c, brown * (0.8 + 0.6 * n1), smoothstep(0.35, 1.0, sl));
     gAlbedo = c;
-    gRough = mix(mix(0.62, 0.36, t5.y), 0.9, sl);
-    gBump = (gl_FrontFacing ? -1.0 : 1.0) * 0.0005 * mr + 0.00012 * max(lv, pin * 0.6);
-    gTrans = (1.0 - 0.8 * sl) * (1.0 - 0.6 * mr);
+    float gl = mix(0.52, 0.26, t5.y) - 0.06 * youth;
+    gRough = mix(top ? gl + 0.16 * (n2 - 0.5) : 0.68, 0.9, sl);
+    // on top the veins are sunk into the leathery surface; beneath they stand proud
+    // relief only where a vein is several pixels wide: narrower than that it turns into glitter
+    float reliefFade = (1.0 - smoothstep(0.03, 0.1, fwidth(pvx))) * (1.0 - smoothstep(0.004, 0.012, fwidth(lvx)));
+    float relief = mr * 0.0006 * (1.0 - smoothstep(0.02, 0.06, fwidth(as))) + vein * 0.00022 * reliefFade;
+    gBump = (top ? -1.0 : 1.0) * relief + 0.00012 * (n2 - 0.5);
+    gTrans = (1.0 - 0.8 * sl) * (1.0 - 0.7 * mr) * (1.0 - 0.4 * vein);
+    gAO = mix(0.42, 1.0, smoothstep(0.0, 0.32, t)) * (top ? mix(0.78, 1.0, smoothstep(0.0, 0.35, as)) : 0.82);
   } else if (part > 9.5) { // flower spike
     vec4 t2 = lookTexel(2, row);
     float k = vLocal.x;
@@ -250,8 +269,16 @@ void plantSurface() {
       c = mix(t0.rgb, t1.rgb, m * contrast);
       c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (pnoise(vec2(uvw.x * cells, a * 4.0), cells) - 0.5)));
       c *= 0.93 + 0.14 * pnoise(vec2(uvw.x * cells * 6.0, a * 40.0), cells * 6.0);
-      gRough = mix(0.55, 0.2, gloss);
-      gBump = 0.00008 * pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0);
+      float pore = pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0);
+      // faint nerves run the length of the body
+      float nvx = uvw.x * cells * 5.0;
+      float nerve = (0.5 + 0.5 * cos(nvx * 6.2832)) * (1.0 - smoothstep(0.15, 0.5, fwidth(nvx)));
+      c *= 1.0 - 0.07 * nerve;
+      gRough = mix(0.55, 0.22, gloss) + 0.16 * (pore - 0.5);
+      gBump = 0.0001 * pore + 0.00009 * nerve;
+      // thin walls glow against the light, less so through the dark markings
+      gTrans = 0.3 * (1.0 - 0.6 * m * contrast);
+      gAO = mix(0.72, 1.0, smoothstep(1.0, 0.9, a)) * mix(0.8, 1.0, smoothstep(0.0, 0.2, a));
     } else if (part < 4.5) { // interior
       float depth = vLocal.z;
       float m = patternMask(kind, uvw, cells, aspect, seed + 5.0, density);
@@ -260,6 +287,7 @@ void plantSurface() {
       c *= mix(0.03, 0.62, pow(1.0 - depth, 1.6)) * (0.75 + 0.25 * waxy);
       gRough = mix(0.25, 0.7, waxy);
       gRimK = 0.0;
+      gAO = 0.55;
     } else if (part < 5.5) { // peristome
       float ribs = t6.a;
       float ph = vPUv.x * ribs;
@@ -276,13 +304,18 @@ void plantSurface() {
     } else if (part < 6.5) { // lid top
       float m = patternMask(kind, uvw, cells, aspect, seed + 9.0, density);
       c = mix(t6.rgb, t1.rgb, m * contrast * 0.7);
-      gRough = mix(0.55, 0.25, gloss);
+      float lp = pnoise(vPUv * vec2(40.0, 60.0), 64.0);
+      gRough = mix(0.55, 0.25, gloss) + 0.14 * (lp - 0.5);
+      gBump = 0.00008 * lp;
+      gTrans = 0.25;
     } else if (part < 7.5) { // lid underside
       float m = patternMask(kind == 0.0 ? 0.0 : 1.0, uvw, cells, aspect, seed + 13.0, density);
       c = mix(mix(t6.rgb, t3.rgb, 0.6), t1.rgb, m * contrast * 0.6);
       float keel = 1.0 - smoothstep(0.0, 0.06, abs(vPUv.x - 0.5));
       c *= 1.0 - 0.25 * keel;
       gRough = 0.5;
+      gAO = 0.6;
+      gTrans = 0.25;
     } else if (part < 8.5) { // wings and fringe
       c = mix(t0.rgb, t1.rgb, 0.3 * contrast);
       gRough = 0.5;
@@ -317,12 +350,16 @@ const FRAG_LIGHTS_END = /* glsl */ `
   vec3 V = normalize(vViewPosition);
   float ndv = clamp(dot(normal, V), 0.0, 1.0);
   float fres = pow(1.0 - ndv, 3.0);
+  // occlusion in the crown, under rims and lids: ambient light fully, direct light partly
+  reflectedLight.indirectDiffuse *= gAO;
+  reflectedLight.indirectSpecular *= gAO;
+  reflectedLight.directDiffuse *= mix(1.0, gAO, 0.45);
   // light passing through thin tissue, from the back light and the key light
   if (gTrans > 0.0) {
-    float tb = clamp(-dot(normal, uBackDir), 0.0, 1.0);
+    float tb = clamp(-dot(normal, uBackDir) * 0.85 + 0.15, 0.0, 1.0);
     float tk = clamp(-dot(normal, uKeyDir), 0.0, 1.0);
-    vec3 tint = pow(gAlbedo, vec3(0.8)) * vec3(0.8, 1.05, 0.35);
-    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * 0.3 + uKeyCol * tk * 0.16);
+    vec3 tint = pow(gAlbedo, vec3(0.75)) * vec3(0.62, 1.0, 0.3);
+    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * 0.34 + uKeyCol * tk * 0.14) * mix(0.6, 1.0, gAO);
   }
   // rim light
   float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);
@@ -365,10 +402,21 @@ export interface PlantMaterials {
 export function createPlantMaterials(look: LookTable): PlantMaterials {
   const uniforms = createPlantUniforms(look);
   const make = (side: THREE.Side): THREE.MeshStandardMaterial => {
-    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0, side });
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0, side, envMapIntensity: 2.4 });
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
       patchVertex(shader);
+      if (side === THREE.DoubleSide) {
+        // A sheet is lit on whichever face looks at the light, but the shadow lookup is offset along the mesh normal.
+        // Turn that offset toward the light, or the far face of every leaf shadows itself in a dot pattern.
+        const line = 'vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );';
+        const chunk = THREE.ShaderChunk.shadowmap_vertex;
+        if (chunk.includes(line)) {
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nuniform vec3 uKeyDir;')
+            .replace('#include <shadowmap_vertex>', chunk.replace(line, line + '\n if ( dot( transformedNormal, uKeyDir ) < 0.0 ) shadowWorldNormal = - shadowWorldNormal;'));
+        }
+      }
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
         .replace('#include <color_fragment>', '#include <color_fragment>\n' + FRAG_COLOR)
