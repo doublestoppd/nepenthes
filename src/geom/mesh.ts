@@ -217,6 +217,17 @@ export class MeshBuilder {
       this.swayPos[i * 3 + 2] = pivot[2];
     }
   }
+  /**
+   * Give flexible vertices the point they belong to (a leaf's attachment to the stem). The shader samples the wind
+   * for them at their own position, and uses this point only as the place a shed organ shrivels back to.
+   */
+  setAnchor(from: number, to: number, p: Vec3): void {
+    for (let i = from; i < to; i++) {
+      this.swayPos[i * 3] = p[0];
+      this.swayPos[i * 3 + 1] = p[1];
+      this.swayPos[i * 3 + 2] = p[2];
+    }
+  }
   /** Flexible sway for one vertex: wind sampled at its own rest position. */
   setSwayFlex(i: number, weight: number): void {
     this.meta[i * 4 + 2] = weight;

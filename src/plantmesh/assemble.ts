@@ -112,7 +112,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // a leaf with something solid close by moves only as far as the gap allows; it never stops altogether
   const freeTipW = base + 0.5 + 2.2 * (leaf.shape.length / 0.2) * mix(0.3, 1, lp.grow);
   const tipW = room ? Math.max(base + 0.12, Math.min(freeTipW, roomWeight(room.leaf))) : freeTipW;
+  const sheet0 = sheet.nv;
   const a = buildLeaf(sheet, leaf.shape, { anchor, dir: leaf.dir, side: leaf.side, stemDir: leaf.stemDir }, lp, leaf.row, { base, tip: tipW });
+  sheet.setAnchor(sheet0, sheet.nv, leaf.anchor);
   const td = leaf.tendril;
   const out: LeafUnitAnchors = { leafTip: a.tip, pitcherBase: null, pitcher: null };
   const tg = td ? tendrilGrow(leaf, t) : 0;
@@ -248,7 +250,10 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // The rounded tip stays while the bud grows out through it, drawing back into the bud's base as it does, so the
   // bud emerges from the tip instead of replacing it.
   const budGrow = p && drawPitcher ? pitcherPose(p, t).grow : 0;
+  const solid0 = solid.nv;
   buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5 || end.fall > 0, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
+  // the blade, its midrib and its tendril all carry the point where the leaf joins the stem
+  solid.setAnchor(solid0, solid.nv, leaf.anchor);
   if (!td || !B) return out;
   const endW = sway[sway.length - 1]!;
   // whatever the tendril's radius is where it ends right now, the pitcher starts from exactly that
@@ -360,10 +365,6 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       encodeLeafLook(leaf.look, sen, buf);
       // past 1, the same float fades the organ out (see the shader)
       buf[20] = sen + leafFade(leaf, t);
-      // where the leaf joins the stem: a shed leaf shrivels back to this point (see the vertex shader)
-      buf[24] = leaf.anchor[0];
-      buf[25] = leaf.anchor[1];
-      buf[26] = leaf.anchor[2];
       buf[22] = 1 - clamp01((t - leaf.bornAt) / 22);
       // the tendril shares the leaf's row; its colour sits in texel 4
       buf[16] = lin(tc[0]);

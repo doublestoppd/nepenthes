@@ -78,8 +78,11 @@ if (lookA > 1.0) {
   // the node. Doing this here, not by discarding pixels, keeps every plant pixel opaque, which is what lets a phone's
   // GPU skip the hidden ones.
   float gone = clamp(lookA - 1.0, 0.0, 1.0);
-  vec3 to = aMeta.y < 2.5 ? texelFetch(uLook, ivec2(6, int(aMeta.x + 0.5)), 0).xyz : aSwayPos;
-  transformed = mix(transformed, to, gone * gone * (3.0 - 2.0 * gone));
+  // (that point travels with the vertex itself. It used to be read from the look table for leaves and tendrils; a
+  // vertex must never be sent anywhere that depends on what a texture happens to hold.)
+  vec3 to = aSwayPos;
+  // nothing shrivels across more than its own length: a target further off than any organ is long is ignored
+  if (distance(to, transformed) < 0.75) transformed = mix(transformed, to, gone * gone * (3.0 - 2.0 * gone));
 }
 if (aMeta.y > 1.5 && aMeta.y < 2.5) {
   // a thirsty leaf lets its margins hang; a dying one rolls them right under. The midrib stays put, so every joint holds.
@@ -95,8 +98,10 @@ if (aMeta.y > 1.5 && aMeta.y < 2.5) {
   transformed -= normal * aLocal.x * sen * 0.22 * as * sin(uv.y * 6.3 + aMeta.x * 0.9);
 }
 {
-  vec3 wf = windField(aSwayPos, uWindTime) * uWindAmp;
-  vec3 rel = transformed - aSwayPos;
+  // leaves and tendrils bend: the wind is taken where each vertex is. Everything else swings about its pivot.
+  bool flex = aMeta.y > 0.5 && aMeta.y < 2.5;
+  vec3 wf = windField(flex ? position : aSwayPos, uWindTime) * uWindAmp;
+  vec3 rel = flex ? vec3(0.0) : transformed - aSwayPos;
   vec3 ax = vec3(wf.z, 0.0, -wf.x);
   transformed += wf * aMeta.z + cross(ax, rel) * aMeta.w;
 }
