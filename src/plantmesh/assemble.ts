@@ -54,6 +54,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
 
   // The midrib is one solid, tapering strand: it leaves the stem as a round petiole, runs under the blade as its keel,
   // and carries on past the tip as the tendril. Building it as a single tube is what makes those joints seamless.
+  // the pitcher is only drawn once it starts to form; until then the tendril ends in a closed, tapered tip
+  const drawPitcher = !!p && t >= p.startAt - 0.5;
+  const taper = !p ? 1 : clamp01((p.startAt - 0.5 - t) / 4);
   const mid = a.midrib;
   const segs = mid.p.length - 1;
   const gs = mix(0.3, 1, lp.grow);
@@ -92,7 +95,21 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     const ctrl: Vec3[] = td.pts.map((q) => [a.tip[0] + (q[0] - T[0]) * tg, a.tip[1] + (q[1] - T[1]) * tg, a.tip[2] + (q[2] - T[2]) * tg]);
     const path = smoothPath(ctrl, td.coiled ? 2 : 3);
     const n = path.length;
-    if (p && n > 6) {
+    // A young tendril is not a miniature of its final course (its coils would bunch into knots): it grows out as a
+    // smooth curve from the leaf tip and settles into its loops and coils as it nears full length.
+    const settle = smoothstep(0.35, 0.97, tg);
+    if (settle < 1) {
+      const S = path[0]!, E = path[n - 1]!;
+      const reach = dist(S, E) * 0.45;
+      const C: Vec3 = [S[0] + a.tipDir[0] * reach, S[1] + a.tipDir[1] * reach, S[2] + a.tipDir[2] * reach];
+      for (let k = 1; k < n - 1; k++) {
+        const u = k / (n - 1), v = 1 - u;
+        const o = path[k]!;
+        for (let i = 0; i < 3; i++) o[i] = mix(v * v * S[i]! + 2 * v * u * C[i]! + u * u * E[i]!, o[i]!, settle);
+      }
+    }
+    const align = 1 - taper;
+    if (p && n > 6 && align > 0) {
       // Arrive along the pitcher's own axis, so the tendril flows into its base instead of meeting it at an angle.
       const t0 = new PitcherForm(p.shape, { grow: 1, lidOpen: 1, wither: 0 }).tangent(0);
       const f = p.frame;
@@ -106,11 +123,13 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
         const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
         const q: Vec3 = [0, 0, 0];
         for (let i = 0; i < 3; i++) q[i] = h00 * Q[i]! + h10 * len * dQ[i]! + h01 * E[i]! + h11 * len * dB[i]!;
-        path[n - 1 - m + s] = q;
+        const o = path[n - 1 - m + s]!;
+        // eased in over the days before the pitcher appears, so the bare tip keeps its natural line
+        path[n - 1 - m + s] = [mix(o[0], q[0], align), mix(o[1], q[1], align), mix(o[2], q[2], align)];
       }
       // the last step runs exactly along that axis, so the tube's end ring and the pitcher's first ring lie in one plane
       const step = (len / m) * 0.7;
-      path[n - 2] = [E[0] - dB[0] * step, E[1] - dB[1] * step, E[2] - dB[2] * step];
+      if (align >= 1) path[n - 2] = [E[0] - dB[0] * step, E[1] - dB[1] * step, E[2] - dB[2] * step];
     }
     // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
     const endW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : tipW + 0.7;
@@ -119,7 +138,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       const u = k / (n - 1);
       pts.push(path[k]!);
       // slender for most of its length, swelling into the base of the pitcher
-      radii.push(mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) : u) * rs);
+      radii.push(mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) * mix(0.25, 1, settle) : u) * rs * (1 - 0.62 * taper * smoothstep(0.78, 1, u)));
       const w = mix(tipW, endW, u * u * (3 - 2 * u));
       sway.push(coilGrip ? w * (1 - 0.85 * Math.pow(Math.sin(Math.PI * u), 2)) : w);
       tint.push(mix(0.3, 1, smoothstep(0, 0.3, u)));
@@ -127,12 +146,12 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     B = path[n - 1]!;
     out.pitcherBase = B;
   }
-  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, cap: !p || !B });
+  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, cap: !drawPitcher || !B });
   if (!td || !B) return out;
   const endW = sway[sway.length - 1]!;
   // whatever the tendril's radius is where it ends right now, the pitcher starts from exactly that
   const endR = radii[radii.length - 1]!;
-  if (p && t >= p.startAt - 0.5) {
+  if (p && drawPitcher) {
     const pose = pitcherPose(p, t);
     const big = p.shape.height > 0.085;
     const frame: Frame = { o: B, x: p.frame.x, y: p.frame.y, z: p.frame.z };
