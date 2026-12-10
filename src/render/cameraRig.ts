@@ -29,6 +29,8 @@ export class CameraRig {
     el.addEventListener('pointermove', this.move);
     el.addEventListener('pointerup', this.up);
     el.addEventListener('pointercancel', this.up);
+    el.addEventListener('lostpointercapture', this.up);
+    window.addEventListener('blur', () => { this.pointers.clear(); this.pinch = 0; });
     el.addEventListener('wheel', this.wheel, { passive: false });
   }
 
@@ -95,6 +97,8 @@ export class CameraRig {
 
   update(dt: number): void {
     const k = 1 - Math.exp(-dt * 9);
+    if (!(this.goal.d > 0) || !Number.isFinite(this.goal.x + this.goal.y + this.goal.z)) this.frameAll();
+    if (!(this.cur.d > 0) || !Number.isFinite(this.cur.x + this.cur.y + this.cur.z)) this.cur = { ...this.goal };
     const c = this.cur, g = this.goal;
     c.x += (g.x - c.x) * k;
     c.y += (g.y - c.y) * k;
@@ -129,7 +133,10 @@ export class CameraRig {
     this.zoomAt(Math.exp(Math.max(-120, Math.min(120, dy)) * 0.0016), e.clientX, e.clientY);
   };
   private down = (e: PointerEvent): void => {
-    this.el.setPointerCapture(e.pointerId);
+    // A finger whose release was never reported (it ended over a button, or the browser took the gesture) must not be
+    // left behind: with a ghost in the list every later touch would be read as a pinch against it.
+    if (e.isPrimary) { this.pointers.clear(); this.pinch = 0; }
+    try { this.el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 1) this.moved = 0;
     if (this.pointers.size === 2) {
@@ -156,7 +163,7 @@ export class CameraRig {
     } else if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const d = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-      if (this.pinch > 0 && d > 0) this.zoomAt(this.pinch / d, (a!.x + b!.x) / 2, (a!.y + b!.y) / 2);
+      if (this.pinch > 8 && d > 8) this.zoomAt(Math.min(1.5, Math.max(0.67, this.pinch / d)), (a!.x + b!.x) / 2, (a!.y + b!.y) / 2);
       this.pinch = d;
     }
   };

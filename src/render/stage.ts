@@ -67,7 +67,7 @@ function buildEnvScene(): THREE.Scene {
  */
 const POST_FRAG = /* glsl */ `
 uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uPx;
-uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uBlur; uniform float uTanHalf; uniform float uH;
+uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uBlur; uniform float uTanHalf; uniform float uH; uniform float uLens;
 varying vec2 vUv;
 float viewZ(vec2 uv) { float d = texture2D(tDepth, uv).x; return uNear * uFar / (uFar - d * (uFar - uNear)); }
 // circle of confusion in pixels: nothing within the depth of the plant, growing behind and (less) in front of it
@@ -78,9 +78,15 @@ float coc(float z) {
 }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
+  if (uLens < 0.5) {
+    gl_FragColor = vec4(texture2D(tColor, vUv).rgb, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    return;
+  }
   float z = viewZ(vUv);
   float c0 = coc(z);
-  float rot = ign(gl_FragCoord.xy) * 6.2832;
+  float rot = ign(vUv / uPx) * 6.2832;
   vec3 col;
   if (c0 < 0.6) {
     col = texture2D(tColor, vUv).rgb;
@@ -153,8 +159,10 @@ export class Stage {
   resScale = 1;
   private slowT = 0;
   private fastT = 0;
-  private retry = 6;
-  private lastStep = 0;
+  private retry = 10;
+  private lastW = 0;
+  private lastH = 0;
+  private started = false;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -169,11 +177,19 @@ export class Stage {
     pmrem.dispose();
 
     this.scene.fog = this.fog;
+    // if the browser takes the graphics context away (memory pressure on a phone), let it be given back and rebuild
+    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.rt?.dispose();
+      this.rt = null;
+      this.lastW = this.lastH = 0;
+      this.resize();
+    });
     this.renderer.info.autoReset = false;
     this.postMat = new THREE.ShaderMaterial({
       uniforms: {
         tColor: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() },
-        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 },
+        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 }, uLens: { value: 1 },
       },
       depthTest: false,
       depthWrite: false,
@@ -211,11 +227,14 @@ export class Stage {
 
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth, h = this.canvas.clientHeight || window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1) * this.resScale);
+    // Resizing a canvas clears it, so do it only when the size really changed (phones fire resize while the address
+    // bar slides), and draw again at once so no blank frame is ever shown.
+    if (w === this.lastW && h === this.lastH) return;
+    this.lastW = w;
+    this.lastH = h;
     this.renderer.setSize(w, h, false);
-    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    if (this.rt) this.rt.setSize(size.x, size.y);
     this.rig.resize(w, h);
+    if (this.started) this.draw();
   }
 
   /** Fit the pan/zoom limits to the plant's current height. */
@@ -339,14 +358,20 @@ export class Stage {
   /** Render the scene, through the lens pass when it is on. */
   private draw(): void {
     this.renderer.info.reset();
-    if (this.look.lens === false) {
+    this.started = true;
+    const lens = this.look.lens !== false;
+    if (!lens && this.resScale >= 1) {
       this.renderer.render(this.scene, this.rig.camera);
       return;
     }
+    // Adaptive resolution changes only this off-screen buffer, never the canvas: the last pass stretches it to fit.
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    size.set(Math.max(2, Math.round(size.x * this.resScale)), Math.max(2, Math.round(size.y * this.resScale)));
     if (!this.rt) {
       this.rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4, depthBuffer: true });
       this.rt.depthTexture = new THREE.DepthTexture(size.x, size.y);
+    } else if (this.rt.width !== size.x || this.rt.height !== size.y) {
+      this.rt.setSize(size.x, size.y);
     }
     const cam = this.rig.camera;
     this.renderer.setRenderTarget(this.rt);
@@ -362,6 +387,7 @@ export class Stage {
     u.uFocus!.value = Math.max(0.05, cam.position.z);
     u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
     u.uH!.value = size.y;
+    u.uLens!.value = lens ? 1 : 0;
     this.renderer.render(this.postScene, this.postCam);
   }
 
@@ -372,25 +398,26 @@ export class Stage {
    */
   private adapt(dt: number): void {
     if (!this.adaptive || dt <= 0 || dt > 0.25 || document.hidden) return;
-    this.lastStep += dt;
-    if (this.lastStep < 1.5) return;
-    const f = 1 / dt;
-    if (f < 50) { this.slowT += dt; this.fastT = 0; } else if (f > 56) { this.fastT += dt; this.slowT = Math.max(0, this.slowT - dt); }
-    let next = this.resScale;
-    if (this.slowT > 1.2 && this.resScale > 0.6) {
-      next = Math.max(0.6, this.resScale - 0.1);
-      if (this.wentUp) this.retry = Math.min(90, this.retry * 2);
+    // judged on two-second averages, never on single frames: one slow frame while zooming must not change anything
+    this.winT += dt;
+    this.winN++;
+    if (this.winT < 2) return;
+    const f = this.winN / this.winT;
+    this.winT = this.winN = 0;
+    if (f < 50) { this.slowT++; this.fastT = 0; } else { this.slowT = 0; if (f > 57) this.fastT += 2; }
+    if (this.slowT >= 2 && this.resScale > 0.6) {
+      this.resScale = Math.max(0.6, Math.round((this.resScale - 0.1) * 10) / 10);
+      if (this.wentUp) this.retry = Math.min(120, this.retry * 2);
       this.wentUp = false;
-    } else if (this.fastT > this.retry && this.resScale < 1) {
-      next = Math.min(1, this.resScale + 0.1);
+      this.slowT = this.fastT = 0;
+    } else if (this.fastT >= this.retry && this.resScale < 1) {
+      this.resScale = Math.min(1, Math.round((this.resScale + 0.1) * 10) / 10);
       this.wentUp = true;
-    }
-    if (next !== this.resScale) {
-      this.resScale = next;
-      this.slowT = this.fastT = this.lastStep = 0;
-      this.resize();
+      this.slowT = this.fastT = 0;
     }
   }
+  private winT = 0;
+  private winN = 0;
   private wentUp = false;
 
   /** Pitcher under a screen point, or null. Tests rays against each pitcher's body spheres. */
