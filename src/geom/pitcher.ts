@@ -160,6 +160,12 @@ export class PitcherForm {
     this.hipAt = 0.26 + 0.1 * ((q % 17) / 16);
     this.growClamped = clamp01(pose.grow);
     this.tipK = 0.7 + 0.28 * (1 - smoothstep(0, 0.12, this.growClamped));
+    this.fill = 0.06 + 0.05 * ((q % 19) / 18);
+    this.sway2 = ((q % 23) / 22 - 0.5) * 0.05;
+    this.und1 = (q % 29) * 0.21;
+    this.und2 = (q % 31) * 0.2;
+    this.cave = (q % 37) * 0.17;
+    this.pleats = 7 + (q % 5);
     this.top = this.axis(1);
   }
   private leanX = 0;
@@ -168,6 +174,12 @@ export class PitcherForm {
   private hipAt = 0;
   private growClamped = 0;
   private tipK = 0;
+  private fill = 0;
+  private sway2 = 0;
+  private und1 = 0;
+  private und2 = 0;
+  private cave = 0;
+  private pleats = 8;
 
   /** Axis position (metres, pitcher-local) at arc fraction a. */
   axis(a: number): Vec3 {
@@ -178,8 +190,10 @@ export class PitcherForm {
       return [0, (centre[1] - Rb * Math.cos(phi)) * H, (centre[2] - hip * Rb * Math.sin(phi)) * H];
     }
     // the body is never a straight tube: it leans a little, to one side and fore or aft, and comes back under the mouth
-    const s = (a - vb) / (1 - vb), bow = Math.sin(Math.PI * clamp(s, 0, 1));
-    return [this.leanX * bow * H, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb + this.leanZ * bow) * H];
+    // (one bow, and a slighter S on top of it, so the two sides of the silhouette are never mirror images)
+    const s = (a - vb) / (1 - vb), sc = clamp(s, 0, 1), bow = Math.sin(Math.PI * sc);
+    const ess = Math.sin(2 * Math.PI * sc) * sc * (1 - sc) * 4;
+    return [(this.leanX * bow + this.sway2 * ess) * H, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb + this.leanZ * bow) * H];
   }
   tangent(a: number): Vec3 {
     if (a < this.vb) {
@@ -190,7 +204,8 @@ export class PitcherForm {
   }
   /** Body radius (metres) at arc fraction a, including development and wither. */
   radius(a: number, u = 0): number {
-    let r = profileAt(this.profile, a);
+    // The foot is rounded, not a cone drawn to a point: low down, the body takes its width from a little further up.
+    let r = profileAt(this.profile, a < 0.45 ? a + this.fill * Math.sin(Math.PI * a / 0.45) * Math.min(1, a / 0.08) : a);
     // keep the bend from folding into itself
     if (a < this.vb * 1.2) r = Math.min(r, this.Rb * 0.9);
     const base = this.profile[0]!;
@@ -203,7 +218,8 @@ export class PitcherForm {
     if (env > 0) {
       const th = u * 6.2832, q = this.seed % 628;
       // (fuller in front, flatter behind, a little compressed from side to side)
-      r *= 1 + env * (0.06 * Math.cos(th) + 0.03 * Math.cos(2 * th) + 0.034 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.02 * Math.sin(3 * th + q * 0.023 - a * 4));
+      // and the width itself wanders a little along the length: nothing grown is turned on a lathe
+      r *= 1 + env * (0.07 * Math.cos(th) + 0.035 * Math.cos(2 * th) + 0.04 * Math.sin(2 * th + q * 0.01 + a * 2.5) + 0.024 * Math.sin(3 * th + q * 0.023 - a * 4) + 0.016 * Math.sin(a * 10 + this.und1 + 1.5 * Math.sin(th)) + 0.01 * Math.sin(a * 21 + this.und2 - th));
     }
     {
       // Soften the profile so no pitcher is a ruled cone or cylinder: a slight hip low down, a waist under the mouth
@@ -220,7 +236,12 @@ export class PitcherForm {
     }
     if (this.wither > 0) {
       const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
-      r *= 1 - w * (0.3 + 0.18 * wobble(u, a, this.seed));
+      // A dying pitcher does not shrink evenly. One flank caves in, the wall gathers into pleats along its length,
+      // and the upper part, which dies first, collapses furthest.
+      const th = u * 6.2832;
+      const flank = Math.max(0, Math.cos(th - this.cave + a * 1.3));
+      const pleat = Math.sin(th * this.pleats + 2.2 * Math.sin(a * 5 + this.cave)) * smoothstep(0.15, 0.4, a);
+      r *= 1 - w * (0.24 + 0.18 * wobble(u, a, this.seed) + 0.26 * flank * flank * smoothstep(0.25, 0.8, a) + 0.07 * pleat);
     }
     const club = base * (1 + 0.45 * this.club * smoothstep(0, 0.4, a) * (1 - 0.45 * smoothstep(0.7, 1, a)));
     // a bud is sealed: its top draws in to a blunt point that only widens into a mouth as the pitcher fills out

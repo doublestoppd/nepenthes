@@ -223,6 +223,15 @@ export interface SkyUniforms {
   uTime: { value: number };
 }
 
+const f3 = (x: number): string => x.toFixed(4);
+const GLASS_DIMS: Record<string, string> = {
+  HW: f3(WINDOW.halfW),
+  SILL: f3(WINDOW.sill),
+  SPRING: f3(WINDOW.spring),
+  PH: f3((WINDOW.spring - WINDOW.sill) / 3),
+  CY: f3((WINDOW.sill + WINDOW.spring + WINDOW.halfW) / 2),
+};
+
 function skyMaterial(u: SkyUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: u as unknown as Record<string, THREE.IUniform>,
@@ -247,34 +256,34 @@ void main() {
   vec2 so = fract(sg) - 0.5 - (vec2(h(sp + 3.1), h(sp + 7.7)) - 0.5) * 0.6;
   float st = step(0.93, h(sp)) * smoothstep(0.012, 0.0, dot(so, so)) * uNight * smoothstep(0.2, 1.4, y);
   col += vec3(st) * (0.4 + 0.6 * h(sp + 1.3));
-  // beyond the glass: a garden far out of focus. Tree masses, then big soft leaves, then discs of light where the
-  // sun finds a way through, all drifting a little.
+  // Beyond the glass: a garden far out of focus, lit by the same sun as the room. Three depths of foliage, each a
+  // soft mass with no edges; the light on them falls off away from the sun and comes through the gaps as haze.
   float day = 1.0 - uNight;
+  float sunward = exp(-d * 0.55);
+  vec3 lit = uSunGlow * (0.25 + 1.1 * sunward) * day;
   float canopy = 1.9 - 1.3 * n(vec2(p.x * 0.45 + 4.0, 0.3)) - 0.5 * n(vec2(p.x * 1.4, 2.0));
   float far = smoothstep(canopy + 0.5, canopy - 0.3, y - 0.9 + 1.2 * n(p * 0.8 + 11.0));
-  vec3 farCol = mix(uGround, uHorizon, 0.3) * (0.6 + 0.7 * n(p * 1.7 + 3.0));
-  col = mix(col, farCol * 0.8, far * 0.95);
-  float mid = n(p * 1.3 + vec2(uTime * 0.01, 0.0)) * 0.55 + n(p * 2.9 + 5.0) * 0.45;
-  float midMask = smoothstep(0.34, 0.58, mid + 0.4 * smoothstep(1.8, -0.6, y) - 0.06);
-  vec3 midCol = mix(uGround * vec3(0.3, 0.5, 0.3), uGround * vec3(1.5, 1.8, 0.8), smoothstep(0.25, 0.75, n(p * 2.2 + 17.0))) * (0.6 + 0.7 * n(p * 4.3));
+  // distant trees: pale and blue with the air between, darker in their depths
+  vec3 farCol = mix(uGround, uHorizon, 0.42) * (0.55 + 0.6 * n(p * 1.7 + 3.0)) + lit * uGround * 0.5 * n(p * 1.1 + 31.0);
+  col = mix(col, farCol * 0.8, far * 0.92);
+  // middle distance: shrubs, with trunks and stems as faint upright bands
+  vec2 mp = p + vec2(uTime * 0.008, 0.0);
+  float mid = n(mp * 1.3) * 0.55 + n(mp * 2.9 + 5.0) * 0.45;
+  float midMask = smoothstep(0.34, 0.6, mid + 0.4 * smoothstep(1.8, -0.6, y) - 0.06);
+  float sunPatch = smoothstep(0.35, 0.8, n(mp * 2.2 + 17.0));
+  vec3 midCol = uGround * mix(vec3(0.28, 0.46, 0.3), vec3(1.0, 1.25, 0.6), sunPatch * (0.35 + 0.65 * sunward)) * (0.65 + 0.6 * n(mp * 4.3));
+  midCol += lit * uGround * 0.9 * sunPatch * smoothstep(0.45, 0.8, n(mp * 5.1 + 2.0));
+  float trunk = smoothstep(0.72, 0.9, n(vec2(p.x * 3.4 + 0.25 * n(vec2(p.y * 1.3, 4.0)), 9.0))) * smoothstep(1.7, 0.2, y) * 0.45;
+  midCol *= 1.0 - trunk;
   col = mix(col, midCol, midMask);
-  // near leaves: a few large dark shapes at the edges
-  float nearM = smoothstep(0.55, 0.7, n(p * vec2(0.9, 0.7) + 23.0) + 0.3 * smoothstep(0.9, 1.9, abs(p.x)) - 0.25 * smoothstep(-0.5, 1.5, y));
-  col = mix(col, uGround * vec3(0.4, 0.6, 0.35) * (0.6 + 0.5 * n(p * 3.0)), nearM * 0.8);
-  // bokeh: soft discs, mostly warm light, a few flowers low down
-  for (int k = 0; k < 2; k++) {
-    float sc = k == 0 ? 2.4 : 4.1;
-    vec2 g = p * sc + float(k) * 13.7, ip = floor(g);
-    vec2 o = fract(g) - 0.5 - (vec2(h(ip + 1.1), h(ip + 5.3)) - 0.5) * 0.5;
-    float r = 0.09 + 0.14 * h(ip + 9.1);
-    float disc = smoothstep(r, r * 0.8, length(o)) * step(0.62, h(ip + 2.7));
-    float tw = 0.6 + 0.4 * sin(uTime * (0.5 + h(ip)) + h(ip + 4.0) * 6.28);
-    vec3 dc = h(ip + 7.7) > 0.85 && y < 0.5 ? vec3(1.0, 0.45, 0.6) : uSunGlow * vec3(1.1, 1.2, 0.7) + uGround * 1.2;
-    col += dc * disc * tw * 0.16 * day * (midMask * 0.7 + far * 0.5);
-  }
-  // shafts of sun through the haze
+  // near leaves: a few large dark shapes at the edges, rim-lit on the sun's side
+  float nn = n(p * vec2(0.9, 0.7) + 23.0) + 0.3 * smoothstep(0.9, 1.9, abs(p.x)) - 0.25 * smoothstep(-0.5, 1.5, y);
+  float nearM = smoothstep(0.55, 0.72, nn);
+  vec3 nearCol = uGround * vec3(0.36, 0.56, 0.32) * (0.6 + 0.5 * n(p * 3.0)) + lit * uGround * 1.4 * (nearM - smoothstep(0.62, 0.8, nn));
+  col = mix(col, nearCol, nearM * 0.82);
+  // haze between the layers, brightest toward the sun, in slow broad shafts
   float shaft = n(vec2((p.x - uSunPos.x) * 2.2 + (p.y - uSunPos.y) * 1.1, 0.5 + uTime * 0.02));
-  col += uSunGlow * smoothstep(0.45, 0.9, shaft) * 0.35 * day * smoothstep(3.0, 0.3, length(p - uSunPos));
+  col += uSunGlow * (0.1 * sunward + smoothstep(0.45, 0.9, shaft) * 0.3 * smoothstep(3.0, 0.3, d)) * day;
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -406,36 +415,62 @@ export function buildRoom(): Room {
       transparent: true,
       depthWrite: false,
       vertexShader: /* glsl */ `varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: /* glsl */ `
+      fragmentShader: (/* glsl */ `
 varying vec2 vP;
 uniform vec3 uHorizon; uniform vec3 uSunGlow; uniform float uNight; uniform float uTime;
 float h(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void main() {
   vec2 p = vP;
-  // mist lies thicker low on the glass and in soft patches
-  float fog = 0.2 + 0.3 * n(p * 2.3 + 1.0) + 0.2 * n(p * 7.0) + 0.25 * smoothstep(0.6, -0.9, p.y);
-  // runs: narrow clear tracks where a drop has slid down, each starting at its own height
-  float col_ = floor(p.x * 55.0);
-  float runTop = h(vec2(col_, 3.0)) * 2.6 - 0.9;
-  float run = step(0.8, h(vec2(col_, 7.0))) * smoothstep(0.5, 0.2, abs(fract(p.x * 55.0 + 0.3 * sin(p.y * 9.0 + col_)) - 0.5)) * step(p.y, runTop) * smoothstep(runTop - 1.1, runTop - 0.2, p.y);
-  // drops: small lenses, bright on one edge, with a clear halo
-  vec2 g = p * vec2(70.0, 60.0), ip = floor(g);
-  vec2 o = fract(g) - 0.5 - (vec2(h(ip + 1.3), h(ip + 6.1)) - 0.5) * 0.7;
-  float rr = 0.05 + 0.2 * h(ip + 2.2) * h(ip + 8.8);
-  float has = step(0.74, h(ip + 4.4));
-  float drop = smoothstep(rr, rr * 0.7, length(o)) * has;
-  float glint = smoothstep(rr * 0.5, rr * 0.2, length(o - vec2(-0.3, 0.35) * rr)) * has;
-  fog *= 1.0 - 0.75 * max(run, drop);
+  // Condensation forms where the glass is coldest and gathers where water comes to rest: along the bottom of each
+  // pane and beside the glazing bars. So everything here is worked out pane by pane.
+  float wy = p.y + \${CY};
+  float paneW = \${HW} * 0.5, paneH = \${PH};
+  float cx = (p.x + \${HW}) / paneW;
+  float rowF = (wy - (\${SILL})) / paneH;
+  bool arch = wy > \${SPRING};
+  float paneId = floor(cx) + 7.0 * (arch ? 3.0 : floor(rowF));
+  float yb = arch ? wy - (\${SPRING}) : fract(rowF) * paneH;          // metres above the bar the pane stands on
+  float yt = arch ? 1.0 : (1.0 - fract(rowF)) * paneH;
+  float ex = min(fract(cx), 1.0 - fract(cx)) * paneW;              // metres from the nearer upright bar
+  float wetPane = 0.55 + 0.75 * h(vec2(paneId, 3.7));              // some panes sweat more than others
+  float patchy = n(p * 3.1 + 1.0) * 0.6 + n(p * 9.0) * 0.4;
+  float mist = (0.95 * exp(-yb / 0.11) + 0.4 * exp(-ex / 0.035) + 0.2 * exp(-yt / 0.05) + 0.1) * wetPane * (0.55 + 0.9 * patchy);
+  // beads: they only exist where there is mist to feed them, they are bigger where it is thicker, and the largest
+  // hang in a row along the bottom of the pane
+  float bead = 0.0, glint = 0.0, shade = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float sc = k == 0 ? 120.0 : 260.0;
+    vec2 g = p * sc + float(k) * 17.3, ip = floor(g);
+    vec2 o = fract(g) - 0.5 - (vec2(h(ip + 1.3), h(ip + 6.1)) - 0.5) * 0.7;
+    float want = clamp(mist * (k == 0 ? 0.5 : 0.9) - 0.2, 0.0, 0.8);
+    float has = step(h(ip + 4.4), want);
+    float rr = (0.1 + 0.26 * h(ip + 2.2)) * (0.6 + 0.5 * clamp(mist, 0.0, 1.0));
+    o.y *= 0.88;                                                   // a bead on a pane hangs a little
+    float dd = length(o);
+    bead = max(bead, smoothstep(rr, rr * 0.75, dd) * has);
+    glint = max(glint, smoothstep(rr * 0.45, rr * 0.15, length(o - vec2(-0.3, 0.38) * rr)) * has);
+    shade = max(shade, smoothstep(rr, rr * 0.5, dd) * smoothstep(-0.2 * rr, -0.9 * rr, o.y) * has);
+  }
+  float lipX = p.x * 110.0, lipId = floor(lipX);
+  float lipR = 0.002 + 0.0045 * h(vec2(lipId, paneId));
+  float lip = smoothstep(lipR, lipR * 0.7, length(vec2((fract(lipX) - 0.5) / 110.0, yb - lipR * 0.9))) * step(0.45, h(vec2(lipId, 5.0 + paneId))) * (arch ? 0.0 : 1.0);
+  // runs: a bead that grew too heavy has slid down, leaving a clear track that ends at the bar below
+  float col_ = floor(p.x * 60.0);
+  float runTop = (0.25 + 0.7 * h(vec2(col_, 3.0 + paneId))) * paneH;
+  float run = step(0.86, h(vec2(col_, 7.0 + paneId))) * smoothstep(0.5, 0.2, abs(fract(p.x * 60.0 + 0.3 * sin(wy * 23.0 + col_)) - 0.5)) * step(yb, runTop) * smoothstep(0.0, 0.03, mist);
+  float clear_ = max(max(run, bead), lip);
+  float fog = mist * (1.0 - 0.8 * clear_);
   float day = 1.0 - uNight;
   vec3 c = mix(uHorizon, vec3(1.0), 0.25) * (0.2 + 0.6 * day) + uSunGlow * 0.2;
-  float a = clamp(fog * 0.26, 0.0, 0.42) + glint * 0.5;
-  c += glint * (uSunGlow + 0.3) * 1.5;
-  c *= 1.0 - 0.25 * drop * (1.0 - glint);
+  glint = max(glint, lip * smoothstep(0.5, 0.9, h(vec2(lipId, 1.0))));
+  float a = clamp(fog * 0.3, 0.0, 0.5) + glint * 0.4 + 0.18 * shade;
+  c = mix(c, c * 0.25, shade * (1.0 - glint));
+  c += glint * (uSunGlow + 0.3) * 1.4;
   gl_FragColor = vec4(c, a * (0.3 + 0.7 * day));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
-}`,
+}`).replace(/\$\{(\w+)\}/g, (_m, k: string) => GLASS_DIMS[k]!),
     }),
   );
   glass.position.set(0, (WINDOW.sill + WINDOW.spring + WINDOW.halfW) / 2, W.wallZ - 0.06);

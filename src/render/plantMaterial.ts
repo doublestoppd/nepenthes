@@ -85,9 +85,14 @@ if (aMeta.y > 1.5 && aMeta.y < 2.5) {
   // a thirsty leaf lets its margins hang; a dying one rolls them right under. The midrib stays put, so every joint holds.
   float sen = clamp(lookA, 0.0, 1.0);
   float as = abs(uv.x * 2.0 - 1.0);
+  float sx = uv.x * 2.0 - 1.0;
   float curl = uDry * 0.55 + sen * 0.9;
-  float ripple = 1.0 + 0.25 * sin(uv.y * 17.0 + aMeta.x) * sen;
-  transformed -= normal * aLocal.x * as * as * curl * 0.75 * ripple;
+  // dry tissue does not fold evenly: each half buckles its own way, and the very edge curls up tight and brittle
+  float ripple = 1.0 + sen * (0.3 * sin(uv.y * 17.0 + aMeta.x) + 0.16 * sin(uv.y * 23.0 + aMeta.x * 1.7 + sx * 2.4)) + 0.2 * sen * sin(aMeta.x * 2.3) * sign(sx);
+  float edge = mix(as * as, as * as * (0.6 + 0.6 * as * as), sen);
+  transformed -= normal * aLocal.x * edge * curl * 0.75 * ripple;
+  // and the blade as a whole sags and shrinks a little toward the midrib, unevenly along its length
+  transformed -= normal * aLocal.x * sen * 0.22 * as * sin(uv.y * 6.3 + aMeta.x * 0.9);
 }
 {
   vec3 wf = windField(aSwayPos, uWindTime) * uWindAmp;
@@ -118,6 +123,9 @@ varying vec4 vMeta;
 varying vec2 vPUv;
 
 float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK; float gAO; vec3 gTint; float gCoat; float gSSS;
+// gThick: how much tissue light crosses on its way through (1 = a mature blade). gSpec scales every reflection.
+// gCoatR: 0 = a tight cuticle highlight, 1 = a broad dull one. gKeyShadow: the sun's shadow at this point.
+float gThick; float gSpec; float gCoatR; float gKeyShadow;
 vec2 gNear;
 
 float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -180,15 +188,16 @@ float patternMask(float kind, vec2 uvw, float cells, float aspect, float seed, f
     float id = mod(floor(x), n);
     float tri = abs(fract(x) - 0.5) * 2.0;
     float wd = (0.25 + 0.5 * h12(vec2(id, seed))) * (0.45 + 0.8 * density);
-    float broken = smoothstep(0.2, 0.45, pnoise(vec2(id * 3.0, p.y * 0.3 + id), n * 3.0));
-    return (1.0 - aastep(wd, tri)) * broken;
+    // (a stripe is a run of dashes of uneven weight, with soft ends)
+    float broken = smoothstep(0.3, 0.6, pnoise(vec2(id * 3.0, p.y * 0.55 + id), n * 3.0));
+    return (1.0 - smoothstep(wd - 0.12, wd + 0.12, tri)) * broken * (0.55 + 0.45 * pnoise(vec2(p.x * 2.0, p.y * 1.6 + 3.0), per * 2.0));
   }
   if (kind < 5.5) { // tiger bands round the body
-    float y = p.y * 0.75 + 1.2 * pnoise(p * vec2(1.0, 0.5), per);
+    float y = p.y * 0.75 + 1.9 * pnoise(p * vec2(1.0, 0.8), per) + 0.5 * pnoise(p * vec2(3.0, 2.6) + 5.0, per * 3.0);
     float id = floor(y);
     float tri = abs(fract(y) - 0.5) * 2.0;
     float wd = (0.2 + 0.5 * h12(vec2(id, seed + 3.0))) * (0.5 + density) * (0.35 + 1.0 * pnoise(vec2(p.x, id * 3.7), per));
-    float brk = 0.45 + 0.55 * smoothstep(0.25, 0.7, pnoise(vec2(p.x * 3.0, p.y * 0.6 + id), per * 3.0));
+    float brk = smoothstep(0.28, 0.62, pnoise(vec2(p.x * 2.0, p.y * 1.4 + id), per * 2.0));
     return (1.0 - smoothstep(wd - 0.1, wd + 0.1, tri + 0.2 * (pnoise(p * vec2(7.0, 5.0), per * 7.0) - 0.5))) * brk;
   }
   if (kind < 6.5) { // veined net
@@ -226,7 +235,7 @@ void plantSurface() {
   float pYouth = max(-t5.x, 0.0);
   vec3 brown = vec3(0.105, 0.05, 0.018);
   vec3 straw = vec3(0.42, 0.3, 0.1);
-  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3); gCoat = 0.0; gSSS = 0.3;
+  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3); gCoat = 0.0; gSSS = 0.3; gThick = 1.0; gSpec = 1.0; gCoatR = 0.3;
   float micro = h12(floor(vPUv * vec2(900.0, 900.0)));
   if (part < 0.5) { // stem
     vec4 t7 = lookTexel(7, row);
@@ -308,7 +317,7 @@ void plantSurface() {
     c = mix(c, pale, vein * (top ? 0.1 : 0.32) + net * (top ? 0.04 : 0.12));
     // blemishes gather with age
     float spot = smoothstep(0.72, 0.8, pnoise(vec2(vPUv.x * 8.0 + seed, t * 27.0 + seed * 0.3), 64.0)) * (1.0 - youth) * step(0.35, fract(seed * 3.3)) * (1.0 - smoothstep(0.08, 0.25, fwidth(t * 27.0)));
-    c = mix(c, vec3(0.2, 0.13, 0.04), spot * 0.55);
+    c = mix(c, vec3(0.16, 0.12, 0.05), spot * 0.26);
     c = mix(c, c * vec3(1.05, 0.72, 0.45), smoothstep(0.94, 1.0, as) * 0.6);
     // senescence starts at the tip and the margin and spreads in uneven patches; the veins hold their green longest
     float sl = clamp(sen * 2.2 - (1.0 - t) * 0.5 - (1.0 - as) * 0.3 + (0.8 * (n0 - 0.5) + 0.35 * (sen > 0.0 ? pnoise(vec2(vPUv.x * 5.0 + seed, t * 17.0), 64.0) - 0.5 : 0.0)) * smoothstep(0.0, 0.2, sen), 0.0, 1.0) * step(0.0001, sen);
@@ -342,13 +351,27 @@ void plantSurface() {
     // between the veins the blade is faintly quilted
     relief -= 0.00018 * (1.0 - vein) * n1 * reliefFade;
     // dead tissue is paper: it crinkles
-    float crinkle = sl > 0.0 ? sl * (pnoise(vec2(vPUv.x * 7.0 + seed, t * 31.0), 64.0) - 0.5) * (1.0 - smoothstep(0.1, 0.3, fwidth(t * 31.0))) : 0.0;
+    float crinkle = 0.0;
+    if (sl > 0.0) {
+      // broad buckles, and fine desiccation wrinkles that run out from the midrib toward the margin
+      crinkle = sl * (pnoise(vec2(vPUv.x * 7.0 + seed, t * 31.0), 64.0) - 0.5) * (1.0 - smoothstep(0.1, 0.3, fwidth(t * 31.0)));
+      float wy = t * 140.0 - as * 30.0;
+      crinkle += 0.4 * sl * (pnoise(vec2(as * 9.0 + seed, wy), 64.0) - 0.5) * (1.0 - smoothstep(0.15, 0.45, fwidth(wy)));
+    }
     gBump = (top ? -1.0 : 1.0) * relief + 0.00012 * (n2 - 0.5) + 0.0006 * crinkle;
     // light through the blade: most where it is thin, toward the margin and in a young leaf; ribs and veins show dark
-    float thin = (0.72 + 0.4 * smoothstep(0.15, 1.0, as)) * (1.0 + 0.35 * youth) * (0.85 + 0.3 * n0);
-    gTrans = mix(thin * (1.0 - 0.88 * mr) * (1.0 - 0.6 * vein) * (1.0 - 0.3 * net), 0.42 * (1.0 - 0.6 * mr), smoothstep(0.2, 0.8, sl));
+    // Light through the blade depends on how much tissue it has to cross: least toward the margin and in a young
+    // leaf, more where the blade is thick, and far more through the midrib and the veins, which show as dark lines.
+    gThick = (1.05 - 0.3 * smoothstep(0.15, 1.0, as)) * (1.0 - 0.3 * youth) * (0.85 + 0.3 * n0) + 3.2 * mr + 0.4 * vein + 0.12 * net;
+    gThick = mix(gThick, 0.75 + 1.6 * mr + 0.5 * vein, smoothstep(0.2, 0.8, sl));
+    // a dead spot is opaque
+    gThick += 0.6 * spot;
+    gTrans = 1.0;
     gTint = mix(vec3(0.62, 1.0, 0.3), vec3(1.0, 0.78, 0.42), smoothstep(0.1, 0.6, sl));
-    gCoat = top ? 0.1 * (1.0 - sl) : 0.0;
+    gCoat = top ? (0.05 + 0.1 * t5.y) * (1.0 - sl) : 0.0;
+    gCoatR = clamp(0.2 + 0.9 * (n0 - 0.4) + 0.4 * (n2 - 0.5), 0.0, 1.0);
+    // a dead leaf reflects almost nothing
+    gSpec = 1.0 - 0.85 * smoothstep(0.15, 0.6, sl);
     gSSS = 0.55 * (1.0 - 0.7 * sl);
     gAO = mix(0.42, 1.0, smoothstep(0.0, 0.32, t)) * (top ? mix(0.78, 1.0, smoothstep(0.0, 0.35, as)) : 0.82);
   } else if (part > 9.5) { // flower spike
@@ -370,46 +393,64 @@ void plantSurface() {
     if (part < 3.5) { // body
       // the markings fade out and the colour grades into the tendril where the two join
       float join = smoothstep(0.0, 0.16, a);
-      // two slow fields make every pitcher mottle its own way: pigment gathers, thins, and never stops at a clean edge
-      float q0 = pfbm(vec2(uvw.x * cells + seed, a * 2.6 + seed), cells);
-      float q1 = pnoise(vec2(uvw.x * cells * 4.0, a * 15.0 + seed), cells * 4.0);
-      float qf = pnoise(vec2(uvw.x * cells * 14.0, a * 52.0 + seed), cells * 14.0);
-      vec2 uw = uvw + (vec2(0.05 * (q0 - 0.5), 0.07 * (q1 - 0.5)) + 0.012 * (qf - 0.5)) * join;
+      // Metric coordinates: one unit is the same distance round the body as along it. Every field below is built on
+      // them, so pigment gathers in patches, not in streaks drawn out along the axis like the grain of a plank.
+      vec2 P = vec2(uvw.x * cells, a * cells / aspect);
+      float q0 = pfbm(P + vec2(seed, seed * 0.7), cells);
+      float q1 = pnoise(P * 3.0 + vec2(seed * 1.3, 4.1), cells * 3.0);
+      float qf = pnoise(P * 9.0 + vec2(5.0, seed), cells * 9.0);
+      // an independent field for the surface finish: where the wax bloom lies has nothing to do with the colour
+      float r1 = 0.6 * pnoise(P * 2.0 + vec2(seed * 2.9 + 11.0, 7.0), cells * 2.0) + 0.4 * pnoise(P * 6.0 + vec2(3.0, seed * 1.9), cells * 6.0);
+      vec2 uw = uvw + (vec2(0.05 * (q0 - 0.5), 0.07 * (q1 - 0.5)) + 0.014 * (qf - 0.5)) * join;
       float m = patternMask(kind, uw, cells, aspect, seed, density) * smoothstep(0.03, 0.2, a);
-      m = clamp(m * (0.5 + 0.6 * smoothstep(0.2, 0.75, q0)) * (0.8 + 0.5 * q1), 0.0, 1.0);
-      vec3 ground = t0.rgb * mix(vec3(1.08, 1.03, 0.86), vec3(0.84, 0.93, 1.04), q0) * mix(1.1, 0.92, min(a, 1.0));
-      vec3 mark = t1.rgb * (0.62 + 0.5 * q1 + 0.3 * qf);
-      c = mix(ground, mark, m * contrast * 0.86);
-      // fine anthocyanin flecks: thickest about the markings and where pigment is already gathering
-      vec2 fq = vec2(uvw.x * cells * 9.0, a * cells * 9.0 / aspect + seed);
+      // pigment is a concentration, never a flat fill: dense in places, thin in others, grainy at the finest scale
+      m = clamp(m * (0.42 + 0.7 * smoothstep(0.2, 0.75, q0)) * (0.72 + 0.56 * q1) * (0.86 + 0.28 * qf), 0.0, 1.0);
+      // and some of it lies outside the markings altogether, as a faint uneven mottle
+      float mott = smoothstep(0.5, 0.86, 0.55 * q1 + 0.45 * qf) * (0.1 + 0.55 * q0) * (0.3 + 0.7 * density);
+      vec3 ground = t0.rgb * mix(vec3(1.09, 1.04, 0.84), vec3(0.83, 0.93, 1.05), q0) * mix(1.1, 0.92, min(a, 1.0)) * (0.94 + 0.12 * q1);
+      vec3 mark = t1.rgb * (0.66 + 0.42 * q1 + 0.26 * qf);
+      c = mix(ground, mark, clamp(m * 0.86 + mott * 0.3 * (1.0 - m), 0.0, 1.0) * contrast);
+      // nerves run the length of the body, unevenly spaced and of uneven strength; cross-connections join them here and there
+      float nvx = uvw.x * cells * 5.0 + 0.16 * sin(a * 9.0 + seed) + 0.35 * (q1 - 0.5);
+      float nvFade = (1.0 - smoothstep(0.15, 0.5, fwidth(nvx))) * join;
+      float nvId = h12(vec2(mod(floor(nvx), cells * 5.0), seed));
+      float nerve = (1.0 - smoothstep(0.05, 0.3 + 0.15 * nvId, abs(fract(nvx) - 0.5))) * (0.3 + 0.7 * nvId) * nvFade;
+      float cvy = P.y * 2.2 + 1.6 * q0 + 3.0 * nvId;
+      float cross_ = (1.0 - smoothstep(0.02, 0.1, abs(fract(cvy) - 0.5))) * step(0.55, h12(vec2(floor(cvy), floor(nvx)))) * (1.0 - smoothstep(0.1, 0.4, fwidth(cvy))) * nvFade;
+      float vasc = max(nerve, 0.6 * cross_);
+      // epidermis, speckling: one cellular field, sampled only when it is large enough on screen to be seen
+      vec2 fq = P * 9.0 + vec2(0.0, seed);
       float fFade = 1.0 - smoothstep(0.12, 0.4, fwidth(fq.x) + fwidth(fq.y));
+      float cellH = 0.5;
       if (fFade > 0.0) {
         vec4 fw = worley(fq + 0.6 * (q1 - 0.5), cells * 9.0);
         float fr = 0.07 + 0.16 * fw.z;
         float fleck = (1.0 - smoothstep(fr, fr + 0.1, fw.x)) * step(fw.w, 0.12 + 0.45 * q0 * density + 0.3 * m) * fFade * join;
         c = mix(c, mark * 0.85, fleck * 0.5 * contrast);
+        // (the same cells give the skin its faint pebbling)
+        cellH = mix(0.5, 1.0 - fw.x, fFade);
       }
       c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (q0 - 0.5)));
       // the side that faced the light is flushed
       float blush = 0.5 + 0.5 * cos((uvw.x - fract(seed * 0.37)) * 6.2832);
       c = mix(c, mix(c, t1.rgb, 0.45), blush * (0.12 + 0.3 * t5.z) * smoothstep(0.15, 0.8, a + 0.3 * (q0 - 0.5)) * contrast);
-      c *= 0.93 + 0.14 * join * qf;
+      // the vessels show as slightly darker, greener lines under the skin, not as painted stripes
+      c = mix(c, c * vec3(0.88, 0.93, 0.85), vasc * 0.14);
       // the rim takes up the colour of the peristome it carries
       c = mix(c, t2.rgb, 0.3 * smoothstep(0.88, 1.0, a));
-      c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.9);
+      c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.88);
+      // wax bloom: a thin greyish film in patches, which is also where the surface is dullest
+      float bloom = smoothstep(0.42, 0.8, r1) * join;
+      c = mix(c, c * 0.9 + vec3(0.02, 0.024, 0.022), bloom * 0.5);
       c = mix(t7.yzw, c, join);
-      float pore = mix(0.5, pnoise(vec2(uvw.x * cells * 16.0, a * 90.0), cells * 16.0), join);
-      // nerves run the length of the body, wandering a little, and fine wrinkles follow them
-      float nvx = uvw.x * cells * 5.0;
-      float nerve = (0.5 + 0.5 * cos((nvx + 0.12 * sin(a * 9.0 + seed)) * 6.2832)) * (1.0 - smoothstep(0.15, 0.5, fwidth(nvx))) * join;
-      float wr = pnoise(vec2(uvw.x * cells * 12.0, a * 11.0 + seed), cells * 12.0) * (1.0 - smoothstep(0.1, 0.35, fwidth(uvw.x * cells * 12.0)));
-      c = mix(c, c * 0.86 + 0.04 * t1.rgb, nerve * 0.3);
-      gRough = mix(0.76, 0.56, gloss) + 0.14 * (pore - 0.5) + 0.14 * (q0 - 0.5) - 0.05 * m * contrast;
-      gBump = 0.0001 * pore + 0.00005 * nerve + 0.00006 * wr * join;
-      // thin walls glow against the light, less so through the dark markings and toward the thick base
-      gTrans = 0.3 * (1.0 - 0.65 * m * contrast) * (0.55 + 0.6 * smoothstep(0.2, 1.0, a));
+      gRough = mix(0.84, 0.6, gloss) + 0.2 * (r1 - 0.5) + 0.1 * (cellH - 0.5) + 0.06 * (qf - 0.5) - 0.04 * m * contrast;
+      gBump = (0.00009 * cellH + 0.00004 * vasc + 0.00005 * (q1 - 0.5)) * join;
+      // the wall is thick and opaque by the tendril and thins to a membrane under the rim; vessels and pigment stop more light
+      gThick = mix(2.6, 0.9, smoothstep(0.08, 0.95, a)) * (1.0 + 0.22 * vasc + 0.6 * m * contrast) * (0.9 + 0.2 * q0);
+      gTrans = 0.7;
       gAO = mix(0.72, 1.0, smoothstep(1.0, 0.9, a)) * mix(0.8, 1.0, smoothstep(0.0, 0.2, a));
-      gCoat = 0.1;
+      gCoat = (0.02 + 0.09 * gloss) * (1.0 - 0.8 * bloom);
+      gCoatR = clamp(0.35 + 0.9 * (r1 - 0.35), 0.0, 1.0);
       gSSS = 0.6;
     } else if (part < 4.5) { // interior
       float depth = vLocal.z;
@@ -454,7 +495,7 @@ void plantSurface() {
       c *= 0.86 + 0.28 * pnoise(vPUv * vec2(5.0, 7.0) + seed, 64.0);
       gRough = mix(0.76, 0.56, gloss) + 0.14 * (lp - 0.5);
       gBump = 0.00008 * lp;
-      gTrans = 0.25;
+      gTrans = 0.6; gThick = 1.5;
     } else if (part < 7.5) { // lid underside
       float m = patternMask(kind == 0.0 ? 0.0 : 1.0, uvw, cells, aspect, seed + 13.0, density);
       c = mix(mix(t6.rgb, t3.rgb, 0.6), t1.rgb, m * contrast * 0.6);
@@ -462,11 +503,11 @@ void plantSurface() {
       c *= 1.0 - 0.25 * keel;
       gRough = 0.7;
       gAO = 0.6;
-      gTrans = 0.25;
+      gTrans = 0.6; gThick = 1.5 + 2.0 * keel;
     } else if (part < 8.5) { // wings and fringe
       c = mix(t0.rgb, t1.rgb, 0.3 * contrast);
       gRough = 0.68;
-      gTrans = 0.5;
+      gTrans = 0.8; gThick = 0.7;
     } else { // fluid
       c = t3.rgb * 0.1 + vec3(0.03, 0.034, 0.012);
       gRough = 0.03;
@@ -508,14 +549,20 @@ void plantSurface() {
         vec3 dead = mix(vec3(0.33, 0.25, 0.155), vec3(0.14, 0.09, 0.055), smoothstep(0.25, 0.8, bn)) * (0.75 + 0.5 * b2);
         c = mix(c, dead, dk);
         sl = max(sl, dk);
-        float wq = uvw.x * cells * 9.0;
+        // drying pulls the wall into pleats along its length, coarse ones and a finer set between them
+        float wq = uvw.x * cells * 9.0, wq2 = uvw.x * cells * 23.0;
         gBump += 0.0009 * sl * (pnoise(vec2(wq, a * 5.0 + seed), cells * 9.0) - 0.5) * (1.0 - smoothstep(0.12, 0.4, fwidth(wq)));
+        gBump += 0.00035 * sl * (pnoise(vec2(wq2 + 2.0 * b2, a * 13.0 + seed), cells * 23.0) - 0.5) * (1.0 - smoothstep(0.12, 0.4, fwidth(wq2)));
+        // dry tissue has no sheen left, and is paler along the crests where it has rubbed thin
+        c = mix(c, c * 1.25 + 0.02, sl * smoothstep(0.55, 0.9, b2) * 0.5);
       }
       gRough = mix(gRough, 0.96, smoothstep(0.15, 0.6, sl));
       gCoat *= 1.0 - smoothstep(0.1, 0.5, sl);
       gSSS *= 1.0 - 0.7 * sl;
+      gSpec = 1.0 - 0.85 * smoothstep(0.1, 0.6, sl);
       gBump += 0.0005 * sl * (b2 - 0.5) * (1.0 - smoothstep(0.1, 0.35, fwidth(a * 31.0)));
-      if (part < 3.5 || part > 5.5) gTrans = mix(gTrans, 0.4, smoothstep(0.3, 0.8, sl));
+      // a husk is thin as paper and lets a dull amber light through
+      if (part < 3.5 || part > 5.5) gThick = mix(gThick, 0.8, smoothstep(0.3, 0.8, sl));
     }
     gAlbedo = c;
   }
@@ -548,26 +595,32 @@ const FRAG_LIGHTS_END = /* glsl */ `
     reflectedLight.directSpecular *= dl;
   }
   // Subsurface scattering: light entering the lit side comes out a little way round the shadow line, tinted by the
-  // tissue, so nothing living ends in a hard terminator.
+  // tissue, so nothing living ends in a hard terminator. It follows the sun's shadow, softly.
+  float keyLit = mix(0.25, 1.0, gKeyShadow) * dl;
   if (gSSS > 0.0) {
     float ndl = dot(normal, uKeyDir);
     float band = clamp((ndl + 0.45) / 1.45, 0.0, 1.0);
-    band = band * band - clamp(ndl, 0.0, 1.0) * 0.0;
-    band = max(0.0, band - clamp(ndl, 0.0, 1.0));
-    reflectedLight.directDiffuse += pow(gAlbedo, vec3(0.85)) * mix(vec3(1.0), gTint, 0.6) * uKeyCol * band * 0.3 * gSSS * dl * gAO;
+    band = max(0.0, band * band - clamp(ndl, 0.0, 1.0));
+    reflectedLight.directDiffuse += pow(gAlbedo, vec3(0.85)) * mix(vec3(1.0), gTint, 0.6) * uKeyCol * band * 0.3 * gSSS * keyLit * gAO;
   }
   // occlusion in the crown, under rims and lids: ambient light fully, direct light partly
   reflectedLight.indirectDiffuse *= gAO;
-  reflectedLight.indirectSpecular *= gAO;
+  reflectedLight.indirectSpecular *= gAO * gSpec;
   reflectedLight.directDiffuse *= mix(1.0, gAO, 0.45);
-  // light passing through thin tissue, from the window behind and the sun: brightest looking toward the light
+  reflectedLight.directSpecular *= gSpec;
+  // Light passing through the tissue, from the window behind and from the sun. What comes out the far side has been
+  // filtered by everything it crossed (Beer-Lambert): the tissue's own hue, deeper and darker the thicker it is, so a
+  // thin margin glows pale and a midrib stays dark. The sun's share is cut off where something shadows the far side.
   if (gTrans > 0.0) {
     float tb = clamp(-dot(normal, uBackDir) * 0.8 + 0.2, 0.0, 1.0);
-    float tk = clamp(-dot(normal, uKeyDir), 0.0, 1.0);
-    float vb = 0.55 + 0.45 * pow(clamp(dot(V, -uBackDir), 0.0, 1.0), 2.0);
-    float vk = 0.5 + 0.5 * pow(clamp(dot(V, -uKeyDir), 0.0, 1.0), 2.0);
-    vec3 tint = pow(gAlbedo, vec3(0.62)) * gTint;
-    reflectedLight.directDiffuse += tint * gTrans * (uBackCol * tb * vb * 0.5 + uKeyCol * tk * vk * dl * 0.24) * mix(0.6, 1.0, gAO);
+    float tk = clamp(-dot(normal, uKeyDir) * 0.9 + 0.1, 0.0, 1.0);
+    // most of it leaves close to the direction it arrived in
+    float vb = 0.5 + 0.5 * pow(clamp(dot(V, -uBackDir), 0.0, 1.0), 2.0);
+    float vk = 0.35 + 0.65 * pow(clamp(dot(V, -uKeyDir), 0.0, 1.0), 3.0);
+    float mx = max(max(gAlbedo.r, gAlbedo.g), max(gAlbedo.b, 0.02));
+    vec3 hue = gAlbedo / mx;
+    vec3 through = pow(hue, vec3(0.45 + 1.1 * gThick)) * exp(-0.95 * gThick) * (0.22 + 1.9 * min(mx, 0.45)) * mix(vec3(1.0), gTint, 0.5);
+    reflectedLight.directDiffuse += through * gTrans * (uBackCol * tb * vb * 0.42 + uKeyCol * tk * vk * dl * mix(0.5, 1.0, gKeyShadow) * 0.6) * mix(0.6, 1.0, gAO);
   }
   // a thin clear coat (cuticle, or water after misting): a second, tight highlight from the sun on the unbumped surface
   float coat = gCoat + 0.5 * uWet * step(0.001, gRimK);
@@ -575,16 +628,26 @@ const FRAG_LIGHTS_END = /* glsl */ `
     vec3 Hc = normalize(uKeyDir + V);
     float nh = max(dot(nonPerturbedNormal, Hc), 0.0);
     float fc = 0.04 + 0.96 * pow(1.0 - max(dot(V, Hc), 0.0), 5.0);
-    reflectedLight.directSpecular += uKeyCol * coat * fc * pow(nh, 380.0) * 60.0 * max(dot(nonPerturbedNormal, uKeyDir), 0.0) * dl * gAO;
+    // (the lobe keeps its energy: where the cuticle is duller the highlight is broader and fainter, never both)
+    float ce = mix(420.0, 70.0, gCoatR);
+    reflectedLight.directSpecular += uKeyCol * coat * fc * pow(nh, ce) * (ce * 0.16) * max(dot(nonPerturbedNormal, uKeyDir), 0.0) * dl * gKeyShadow * gAO;
   }
   // rim light
   float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);
-  reflectedLight.directSpecular += uRimCol * fres * gRimK * (0.25 + 0.75 * facing) * (1.0 - 0.75 * gRough) * 0.7;
+  reflectedLight.directSpecular += uRimCol * fres * gRimK * gSpec * (0.25 + 0.75 * facing) * (1.0 - 0.75 * gRough) * 0.7;
   if (abs(vMeta.x - uSelRow) < 0.5) {
     totalEmissiveRadiance += vec3(1.0, 0.82, 0.45) * (0.05 + fres * 0.9) * (0.65 + 0.35 * sin(uPulse));
   }
 }
 `;
+
+/** three's light loop, altered to remember the shadow of the shadow-casting sun for the translucency terms. */
+function lightsBegin(): string {
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const re = /directLight\.color \*= (\( directLight\.visible && receiveShadow \) \? getShadow\( directionalShadowMap\[ i \][^;]*);/;
+  if (!re.test(chunk)) return chunk;
+  return chunk.replace(re, '{ float sh_ = $1; gKeyShadow = min( gKeyShadow, sh_ ); directLight.color *= sh_; }');
+}
 
 export function createPlantUniforms(look: LookTable): PlantUniforms {
   return {
@@ -644,6 +707,7 @@ export function createPlantMaterials(look: LookTable): PlantMaterials {
         .replace('#include <color_fragment>', '#include <color_fragment>\n' + FRAG_COLOR)
         .replace('#include <roughnessmap_fragment>', FRAG_ROUGH)
         .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + FRAG_NORMAL)
+        .replace('#include <lights_fragment_begin>', 'gKeyShadow = 1.0;\n' + lightsBegin())
         .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FRAG_LIGHTS_END);
     };
     m.customProgramCacheKey = () => 'plant-' + side;

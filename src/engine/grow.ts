@@ -279,8 +279,9 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
     width: length * g.leafAspect * rng.range(0.92, 1.08),
     petiole: g.leafPetiole,
     widest: rng.range(0.42, 0.6),
-    droop: g.leafDroop * rng.range(0.8, 1.2),
-    twist: rng.range(-0.22, 0.22),
+    // a long blade is heavy and hangs further than a short one, and no two leaves arch or roll alike
+    droop: g.leafDroop * rng.range(0.68, 1.34) * mix(0.86, 1.18, size),
+    twist: rng.range(-0.4, 0.4),
     trough: rng.range(0.18, 0.36),
     wave: g.leafWave * rng.range(0.6, 1.4),
     waveFreq: rng.range(2, 4),
@@ -289,7 +290,7 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
     phase: rng.range(0, 6.28),
   };
   const az0 = axis.phase0 + k * g.divergence;
-  const el0 = mix(0.42, 0.6, climb) + rng.range(-0.1, 0.1);
+  const el0 = mix(0.42, 0.6, climb) + rng.range(-0.19, 0.19);
   let best: LeafPlacement | null = null, bestScore = -1e9, bestClear = false;
   const tag = leafTag(id);
   // Try the leaf's natural position first, then swing and tilt it further afield, and if it still cuts through
