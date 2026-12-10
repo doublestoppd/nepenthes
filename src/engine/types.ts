@@ -134,6 +134,8 @@ export interface CareState {
   food: number;
   /** smoothed 0..1 */
   health: number;
+  /** when set, the plant needs no care: levels stay full and growth is never held back */
+  carefree?: boolean;
 }
 
 export interface PlantState {

@@ -16,6 +16,13 @@ export function wellbeing(c: CareState): number {
 }
 
 export function drainCare(c: CareState, days: number): void {
+  if (c.carefree) {
+    c.water = Math.max(c.water, 0.9);
+    c.mist = Math.max(c.mist, 0.9);
+    c.food = Math.max(c.food, 0.8);
+    c.health = clamp01(c.health + (1 - c.health) * (1 - Math.exp(-days / 3)));
+    return;
+  }
   c.water = clamp01(c.water - days / DRAIN_DAYS.water);
   c.mist = clamp01(c.mist - days / DRAIN_DAYS.mist);
   c.food = clamp01(c.food - days / DRAIN_DAYS.food);

@@ -58,6 +58,13 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
         </div>
         <p className="hint">The same seed always gives the same plant. Sowing a seed replaces the current plant.</p>
       </Section>
+      <Section title="Care">
+        <label className="row check">
+          <input type="checkbox" checked={s.carefree} onChange={(e) => game.setCarefree(e.target.checked)} />
+          <span>Care-free growth</span>
+        </label>
+        <p className="hint">When on, the plant stays healthy and keeps growing well without watering, misting or feeding. You can still feed pitchers for fun.</p>
+      </Section>
       <Section title="Growth (applies to new growth)">
         {P('growthRate', 'Growth rate', 0.3, 3)}
         {P('internode', 'Stem spacing')}

@@ -34,6 +34,7 @@ export interface Snapshot {
   mist: number;
   food: number;
   health: number;
+  carefree: boolean;
   playing: boolean;
   speedIdx: number;
   replaying: boolean;
@@ -217,6 +218,7 @@ export class Game {
       mist: st.care.mist,
       food: st.care.food,
       health: st.care.health,
+      carefree: !!st.care.carefree,
       playing: this.playing,
       speedIdx: this.speedIdx,
       replaying: this.replayT !== null,
@@ -264,7 +266,9 @@ export class Game {
   newPlant(seed?: number): void {
     const s = seed && seed > 0 ? Math.floor(seed) : Math.floor(Math.random() * 999999) + 1;
     const params = { ...this.plant.params };
+    const carefree = this.plant.care.carefree;
     this.plant = createPlant(s, params);
+    if (carefree) this.plant.care.carefree = true;
     this.selected = null;
     this.replayT = null;
     this.follow = true;
@@ -373,6 +377,13 @@ export class Game {
   }
   setParam<K extends keyof GrowthParams>(k: K, v: number): void {
     this.plant.params = { ...this.plant.params, [k]: v };
+    this.emit();
+  }
+  /** Switch the need for watering, misting and feeding on or off. */
+  setCarefree(on: boolean): void {
+    this.plant.care.carefree = on;
+    this.say(on ? 'Care-free: the plant looks after itself' : 'Care matters again');
+    this.save();
     this.emit();
   }
   setLook(patch: Partial<LookSettings>): void {

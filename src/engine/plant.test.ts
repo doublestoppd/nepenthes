@@ -159,3 +159,18 @@ describe('growth engine', () => {
     expect(st.axes.reduce((n, a) => n + a.flowers.length, 0)).toBeGreaterThan(0);
   });
 });
+
+describe('care-free mode', () => {
+  it('keeps a neglected plant healthy and growing like a well-tended one', () => {
+    const free = createPlant(5);
+    free.care.carefree = true;
+    const neglected = createPlant(5);
+    for (let d = 0; d < 80; d++) {
+      advance(free, 1);
+      advance(neglected, 1);
+    }
+    expect(free.care.health).toBeGreaterThan(0.95);
+    expect(free.care.water).toBeGreaterThanOrEqual(0.9);
+    expect(allLeaves(free).length).toBeGreaterThan(allLeaves(neglected).length);
+  });
+});
