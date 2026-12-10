@@ -152,6 +152,7 @@ export class Stage {
   readonly rig: CameraRig;
   readonly plant = new PlantView();
   readonly life = new AmbientLife();
+  private overlayScene = new THREE.Scene();
   readonly room: Room;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x554433, 0.7);
   private key = new THREE.DirectionalLight(0xffffff, 2);
@@ -245,6 +246,7 @@ export class Stage {
     this.postScene.add(quad);
     this.room = buildRoom(this.renderer.capabilities.getMaxAnisotropy());
     this.scene.add(this.room.group, this.plant.group, this.life.group);
+    this.overlayScene.add(this.life.overlay);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
     this.key.castShadow = true;
     this.key.shadow.mapSize.set(4096, 4096);
@@ -464,6 +466,10 @@ export class Stage {
     u.uH!.value = size.y;
     u.uLens!.value = lens ? 1 : 0;
     this.renderer.render(this.postScene, this.postCam);
+    // the dust motes go on top of the finished picture, untouched by the lens
+    this.renderer.autoClear = false;
+    this.renderer.render(this.overlayScene, cam);
+    this.renderer.autoClear = true;
   }
 
   private readonly samples = 4;

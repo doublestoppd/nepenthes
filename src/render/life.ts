@@ -13,6 +13,11 @@ interface Fly {
 
 export class AmbientLife {
   readonly group = new THREE.Group();
+  /**
+   * The dust motes, kept apart from the rest: they are drawn over the finished picture, after the lens pass. Inside it
+   * a mote was blurred or not according to what happened to lie behind it, so it kept changing as it drifted.
+   */
+  readonly overlay = new THREE.Group();
   private flies: Fly[] = [];
   private dust: THREE.Points;
   private dustBase: Float32Array;
@@ -36,10 +41,21 @@ export class AmbientLife {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.dustBase.slice(), 3));
-    this.dustMat = new THREE.PointsMaterial({ color: 0xfff3d8, size: 0.006, sizeAttenuation: true, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending });
+    // Each mote is a soft round glow, bright in the middle and fading to nothing at its edge. (A plain point is a hard
+    // square: sharp wherever the lens pass left it alone, smeared wherever it blurred what lay behind it.)
+    const N = 32, px = new Uint8Array(N * N * 4);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const d = Math.hypot((x + 0.5) / N - 0.5, (y + 0.5) / N - 0.5) * 2;
+      const v = Math.max(0, 1 - d);
+      px.set([255, 255, 255, Math.round(255 * v * v * (3 - 2 * v))], (y * N + x) * 4);
+    }
+    const soft = new THREE.DataTexture(px, N, N, THREE.RGBAFormat);
+    soft.magFilter = soft.minFilter = THREE.LinearFilter;
+    soft.needsUpdate = true;
+    this.dustMat = new THREE.PointsMaterial({ color: 0xfff3d8, map: soft, size: 0.011, sizeAttenuation: true, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending });
     this.dust = new THREE.Points(g, this.dustMat);
     this.dust.frustumCulled = false;
-    this.group.add(this.dust);
+    this.overlay.add(this.dust);
   }
 
   /** Send a fly into a pitcher; `done` runs when it drops in. */
@@ -96,6 +112,6 @@ export class AmbientLife {
       arr[i * 3 + 2] = bz + Math.cos(time * 0.09 + ph * 1.3) * 0.08;
     }
     pos.needsUpdate = true;
-    this.dustMat.opacity = 0.12 + 0.45 * daylight;
+    this.dustMat.opacity = 0.16 + 0.6 * daylight;
   }
 }
