@@ -3,7 +3,7 @@
 // Budget (decided up front, for 60 fps on a recent phone with a mature plant):
 //   draw calls  <= 40 colour + <= 12 shadow    (plant = 4, room ~ 18, life = 3)
 //   triangles   <= 300k plant (x2 with the shadow pass), ~25k room
-//   shadows     one 2048 x 2048 map, one directional light
+//   shadows     one 4096 x 4096 map, one directional light
 //   pixels      device pixel ratio capped at 2, no post-processing passes
 import * as THREE from 'three';
 import type { PlantState } from '../engine/types';
@@ -173,7 +173,8 @@ export class Stage {
     this.renderer = // no antialiasing on the canvas itself: the scene is always drawn into one antialiased off-screen buffer and copied
     // across, so a second set of samples on the canvas would only be paid for and thrown away
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    // up to three device pixels per point: the full resolution of a current phone screen
+    this.renderer.setPixelRatio(Math.min(3, window.devicePixelRatio || 1));
     const gl = this.renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     this.gpu = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? 'unknown');
@@ -226,7 +227,7 @@ export class Stage {
     this.scene.add(this.room.group, this.plant.group, this.life.group);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
     this.key.castShadow = true;
-    this.key.shadow.mapSize.set(2048, 2048);
+    this.key.shadow.mapSize.set(4096, 4096);
     const sc = this.key.shadow.camera;
     sc.left = -1.45;
     sc.right = 1.45;
@@ -234,9 +235,9 @@ export class Stage {
     sc.bottom = -1.5;
     sc.near = 0.5;
     sc.far = 9;
-    this.key.shadow.bias = -0.0006;
-    this.key.shadow.normalBias = 0.004;
-    this.key.shadow.radius = 2.2;
+    this.key.shadow.bias = -0.0004;
+    this.key.shadow.normalBias = 0.0025;
+    this.key.shadow.radius = 2.6;
     this.key.target.position.set(0, 0.1, -0.1);
     this.back.target.position.set(0, 0.2, 0);
     this.lampLight.position.copy(this.room.lampPos);
@@ -256,9 +257,9 @@ export class Stage {
     this.lastW = w;
     this.lastH = h;
     this.renderer.setSize(w, h, false);
-    // A large desktop canvas has several times the pixels of a phone. Start it at about 2.3 megapixels; if the machine
+    // A large desktop canvas has several times the pixels of a phone. Start it at about 3.3 megapixels; if the machine
     // has headroom the adaptive resolution raises it from there.
-    if (this.adaptive) this.resScale = Math.min(this.resScale, Math.max(this.minScale(), Math.round(Math.sqrt(2.3e6 / this.fullPixels()) * 20) / 20));
+    if (this.adaptive) this.resScale = Math.min(this.resScale, Math.max(this.minScale(), Math.round(Math.sqrt(3.3e6 / this.fullPixels()) * 20) / 20));
     this.rig.resize(w, h);
     if (this.started) this.draw();
   }
