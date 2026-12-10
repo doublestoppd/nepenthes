@@ -51,20 +51,23 @@ function curtain(side: number, top: number, bottom: number): THREE.BufferGeometr
     let xi: number, xo: number;
     if (y >= tieY) {
       const s = (y - tieY) / (top - tieY);
-      xi = THREE.MathUtils.lerp(0.86, 0.5, Math.pow(s, 1.7));
-      xo = THREE.MathUtils.lerp(0.99, 1.16, Math.pow(s, 0.7));
+      xi = THREE.MathUtils.lerp(0.95, 0.5, Math.pow(s, 1.7));
+      xo = THREE.MathUtils.lerp(1.07, 1.18, Math.pow(s, 0.7));
     } else {
       const s = Math.pow((tieY - y) / (tieY - bottom), 0.55);
-      xi = 0.86 - 0.1 * s;
-      xo = 0.99 + 0.12 * s;
+      // below the tie the cloth hangs clear of the end of the window sill
+      xi = 0.95 - 0.02 * s;
+      xo = 1.07 + 0.13 * s;
     }
     // folds are deepest where the cloth is gathered tightest
     const tight = 1 - (xo - xi) / 0.66;
+    // the tie squeezes the folds flat where it goes round them
+    const cinch = 1 - 0.6 * Math.exp(-Math.pow((y - tieY) / 0.07, 2));
     for (let i = 0; i <= NU; i++) {
       const u = i / NU;
       const f = Math.sin(u * Math.PI * 2 * 6.5 + 0.7 * Math.sin(y * 3.1 + side)) + 0.35 * Math.sin(u * 41 + y * 2.0);
       const belly = y >= tieY ? 0.035 * Math.sin(Math.PI * Math.min(1, (y - tieY) / (top - tieY))) * (1 - u) : 0;
-      pos.push(side * (xi + (xo - xi) * u), y, W.wallZ + 0.085 + belly + (0.012 + 0.016 * tight) * f);
+      pos.push(side * (xi + (xo - xi) * u), y, W.wallZ + 0.085 + belly + (0.012 + 0.016 * tight) * cinch * f);
       const k = 0.8 + 0.2 * (0.5 + 0.5 * f / 1.35);
       col.push(base.r * k, base.g * k, base.b * k);
     }
@@ -109,7 +112,7 @@ export function buildDecor(sillY: number, sillFrontZ: number): Decor {
   // curtains on a brass rod, tied back
   for (const s of [-1, 1]) {
     parts.push(curtain(s, top, floor + 0.04));
-    parts.push(paint(new THREE.TorusGeometry(0.07, 0.012, 8, 20).rotateX(Math.PI / 2).scale(1, 1, 0.45).translate(s * 0.925, 0.16, W.wallZ + 0.09), 0xc98f86));
+    parts.push(paint(new THREE.TorusGeometry(0.076, 0.012, 10, 28).rotateX(Math.PI / 2).scale(1, 1, 0.62).translate(s * 1.01, 0.16, W.wallZ + 0.085), 0xc98f86));
     parts.push(paint(ball(0.022, 0.022, 0.022, s * 1.24, top + 0.005, W.wallZ + 0.085, 12), 0xb08d4f));
   }
   const rod = new THREE.CylinderGeometry(0.009, 0.009, 2.46, 10).rotateZ(Math.PI / 2).translate(0, top + 0.005, W.wallZ + 0.085);
