@@ -431,7 +431,7 @@ void plantSurface() {
       c = mix(ground, mark, clamp(m * 0.86 + mott * 0.3 * (1.0 - m), 0.0, 1.0) * contrast);
       // nerves run the length of the body, unevenly spaced and of uneven strength; cross-connections join them here and there
       float nvx = uvw.x * cells * 5.0 + 0.16 * sin(a * 9.0 + seed) + 0.35 * (q1 - 0.5);
-      float nvFade = (1.0 - smoothstep(0.15, 0.5, fwidth(nvx))) * join;
+      float nvFade = (1.0 - smoothstep(0.1, 0.33, fwidth(nvx))) * join;
       float nvId = h12(vec2(mod(floor(nvx), cells * 5.0), seed));
       float nerve = (1.0 - smoothstep(0.05, 0.3 + 0.15 * nvId, abs(fract(nvx) - 0.5))) * (0.3 + 0.7 * nvId) * nvFade;
       float cvy = P.y * 2.2 + 1.6 * q0 + 3.0 * nvId;
@@ -503,7 +503,8 @@ void plantSurface() {
     } else if (part < 5.5) { // peristome
       float ribs = t6.a;
       float ph = vPUv.x * ribs;
-      float ribFade = 1.0 - smoothstep(0.2, 0.55, fwidth(ph));
+      // (the ribs are gone well before they come down to two pixels each: finer than that they would shimmer)
+      float ribFade = 1.0 - smoothstep(0.12, 0.34, fwidth(ph));
       float ribH = mix(0.5, 0.5 + 0.5 * cos(ph * 6.2832), ribFade);
       float half_ = max(1.0, floor(ribs * 0.25));
       float sm = aastep(0.5, pnoise(vec2(vPUv.x * half_ * 2.0, seed * 1.7), half_ * 2.0) * 0.8 + 0.2 * h12(vec2(mod(floor(ph), ribs), seed)));
@@ -612,6 +613,12 @@ float roughnessFactor = clamp(gRough * (1.0 - 0.5 * uWet), 0.04, 1.0);
 `;
 const FRAG_NORMAL = /* glsl */ `
 if (gBump != 0.0) normal = bumpNormal(normal, -vViewPosition, gBump);
+// Where the surface normal changes a lot from one pixel to the next (fine relief seen small, a thin tendril, a sharp
+// rim), a tight highlight would flicker on and off as the plant sways. Such pixels are given a broader, steadier one.
+{
+  vec3 dn = max(abs(dFdx(normal)), abs(dFdy(normal)));
+  roughnessFactor = min(1.0, roughnessFactor + 1.6 * max(dn.x, max(dn.y, dn.z)));
+}
 `;
 const FRAG_LIGHTS_END = /* glsl */ `
 {

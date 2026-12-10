@@ -80,6 +80,8 @@ float coc(float z) {
   float off = max(0.0, z - uFocus - band);
   return min(uH * 0.011, uBlur * uH * 0.012 * off / (z * uTanHalf * 2.0 + 0.2));
 }
+// brightness as the eye sees it after tone mapping, so a bright edge counts no more than a dim one
+float fxl(vec3 c) { c = c / (1.0 + c); return sqrt(dot(c, vec3(0.299, 0.587, 0.114))); }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
   if (uLens < 0.5) {
@@ -93,7 +95,25 @@ void main() {
   float rot = ign(vUv / uPx) * 6.2832;
   vec3 col;
   if (c0 < 0.6) {
-    col = texture2D(tColor, vUv).rgb;
+    // Edge smoothing for what is in focus. Multisampling already smooths the outlines of shapes; this also calms the
+    // stair-steps and crawling it cannot reach: shadow edges, thin bright lines, fine patterns. It looks for the
+    // direction of the edge through a pixel and averages a short way along it.
+    vec3 m = texture2D(tColor, vUv).rgb;
+    float lm = fxl(m);
+    float la = fxl(texture2D(tColor, vUv + vec2(-0.5, -0.5) * uPx).rgb), lb = fxl(texture2D(tColor, vUv + vec2(0.5, -0.5) * uPx).rgb);
+    float lc = fxl(texture2D(tColor, vUv + vec2(-0.5, 0.5) * uPx).rgb), ld = fxl(texture2D(tColor, vUv + vec2(0.5, 0.5) * uPx).rgb);
+    float lmin = min(lm, min(min(la, lb), min(lc, ld))), lmax = max(lm, max(max(la, lb), max(lc, ld)));
+    if (lmax - lmin < max(0.03, lmax * 0.1)) {
+      col = m;
+    } else {
+      vec2 dir = vec2(-((la + lb) - (lc + ld)), (la + lc) - (lb + ld));
+      float red = max((la + lb + lc + ld) * 0.03125, 0.0078);
+      dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + red), -6.0, 6.0) * uPx;
+      vec3 r1 = 0.5 * (texture2D(tColor, vUv - dir * 0.1667).rgb + texture2D(tColor, vUv + dir * 0.1667).rgb);
+      vec3 r2 = 0.5 * r1 + 0.25 * (texture2D(tColor, vUv - dir * 0.5).rgb + texture2D(tColor, vUv + dir * 0.5).rgb);
+      float l2 = fxl(r2);
+      col = (l2 < lmin || l2 > lmax) ? r1 : r2;
+    }
   } else {
     vec3 acc = texture2D(tColor, vUv).rgb; float wsum = 1.0;
     for (int i = 0; i < 12; i++) {
