@@ -426,7 +426,7 @@ void plantSurface() {
       m = clamp(m * (0.42 + 0.7 * smoothstep(0.2, 0.75, q0)) * (0.72 + 0.56 * q1) * (0.86 + 0.28 * qf), 0.0, 1.0);
       // and some of it lies outside the markings altogether, as a faint uneven mottle
       float mott = smoothstep(0.5, 0.86, 0.55 * q1 + 0.45 * qf) * (0.1 + 0.55 * q0) * (0.3 + 0.7 * density);
-      vec3 ground = t0.rgb * mix(vec3(1.09, 1.04, 0.84), vec3(0.83, 0.93, 1.05), q0) * mix(1.1, 0.92, min(a, 1.0)) * (0.94 + 0.12 * q1);
+      vec3 ground = t0.rgb * mix(vec3(1.2, 1.08, 0.7), vec3(0.72, 0.88, 1.02), smoothstep(0.2, 0.8, q0)) * mix(1.14, 0.88, min(a, 1.0)) * (0.84 + 0.32 * q1) * (0.93 + 0.14 * qf);
       vec3 mark = t1.rgb * (0.66 + 0.42 * q1 + 0.26 * qf);
       c = mix(ground, mark, clamp(m * 0.86 + mott * 0.3 * (1.0 - m), 0.0, 1.0) * contrast);
       // nerves run the length of the body, unevenly spaced and of uneven strength; cross-connections join them here and there
@@ -454,7 +454,15 @@ void plantSurface() {
       float blush = 0.5 + 0.5 * cos((uvw.x - fract(seed * 0.37)) * 6.2832);
       c = mix(c, mix(c, t1.rgb, 0.45), blush * (0.12 + 0.3 * t5.z) * smoothstep(0.15, 0.8, a + 0.3 * (q0 - 0.5)) * contrast);
       // the vessels show as slightly darker, greener lines under the skin, not as painted stripes
-      c = mix(c, c * vec3(0.88, 0.93, 0.85), vasc * 0.14);
+      c = mix(c, c * vec3(0.8, 0.9, 0.74), vasc * 0.3);
+      // Blemishes: every real pitcher carries a few. Small corky scars and dark pin-spots, scattered unevenly, and a
+      // tan scuffing where it has rubbed against a leaf or the trellis.
+      vec4 bw = worley(P * 2.3 + vec2(seed * 3.1, 17.0), cells * 2.3);
+      float scarR = 0.05 + 0.16 * bw.z;
+      float scar = (1.0 - smoothstep(scarR, scarR + 0.05, bw.x + 0.08 * (qf - 0.5))) * step(bw.w, 0.15) * join;
+      c = mix(c, mix(vec3(0.2, 0.12, 0.05), vec3(0.42, 0.3, 0.16), bw.z) * (0.7 + 0.5 * qf), scar * 0.6);
+      float scuff = smoothstep(0.66, 0.9, 0.6 * pnoise(P * vec2(1.3, 0.6) + vec2(seed * 0.9, 3.0), cells * 1.3) + 0.4 * q1) * join;
+      c = mix(c, c * 0.8 + vec3(0.09, 0.075, 0.04), scuff * 0.55);
       // the rim takes up the colour of the peristome it carries
       c = mix(c, t2.rgb, 0.3 * smoothstep(0.88, 1.0, a));
       c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.88);
@@ -462,13 +470,18 @@ void plantSurface() {
       float bloom = smoothstep(0.42, 0.8, r1) * join;
       c = mix(c, c * 0.9 + vec3(0.02, 0.024, 0.022), bloom * 0.5);
       c = mix(t7.yzw, c, join);
-      gRough = mix(0.84, 0.6, gloss) + 0.2 * (r1 - 0.5) + 0.1 * (cellH - 0.5) + 0.06 * (qf - 0.5) - 0.04 * m * contrast;
-      gBump = (0.00009 * cellH + 0.00004 * vasc + 0.00005 * (q1 - 0.5)) * join;
+      // living skin is mostly matt, with a sheen only in patches; scars and scuffs are dull and rough
+      gRough = mix(0.9, 0.7, gloss) + 0.3 * (r1 - 0.5) + 0.14 * (cellH - 0.5) + 0.1 * (qf - 0.5) - 0.04 * m * contrast;
+      gRough = mix(gRough, 0.97, max(scar, 0.6 * scuff));
+      // relief you can see: the nerves stand up as low ribs, the wall between them is faintly lumpy, the cells pebble
+      // it, and scars are sunk
+      float lump = 1.0 - smoothstep(0.1, 0.45, fwidth(P.x * 3.0) + fwidth(P.y * 3.0));
+      gBump = (0.0003 * cellH + 0.00024 * nerve * (0.5 + 1.0 * q1) + 0.00014 * cross_ + 0.0007 * (q1 - 0.5) * lump + 0.0011 * (q0 - 0.5) * lump - 0.00014 * scar) * join;
       // the wall is thick and opaque by the tendril and thins to a membrane under the rim; vessels and pigment stop more light
       gThick = mix(2.6, 0.9, smoothstep(0.08, 0.95, a)) * (1.0 + 0.22 * vasc + 0.6 * m * contrast) * (0.9 + 0.2 * q0);
       gTrans = 0.7;
       gAO = mix(0.72, 1.0, smoothstep(1.0, 0.9, a)) * mix(0.8, 1.0, smoothstep(0.0, 0.2, a));
-      gCoat = (0.02 + 0.09 * gloss) * (1.0 - 0.8 * bloom);
+      gCoat = (0.01 + 0.07 * gloss) * (1.0 - 0.8 * bloom) * smoothstep(0.35, 0.7, 1.0 - r1) * (1.0 - scar) * (1.0 - 0.7 * scuff);
       gCoatR = clamp(0.35 + 0.9 * (r1 - 0.35), 0.0, 1.0);
       gSSS = 0.6;
     } else if (part < 4.5) { // interior
@@ -504,16 +517,17 @@ void plantSurface() {
       c = mix(c, t0.rgb, 0.5 * smoothstep(0.62, 0.92, across));
       c = mix(c, t3.rgb * 0.7, 0.35 * (1.0 - smoothstep(0.0, 0.1, abs(across - 0.5))));
       c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.9);
-      gRough = 0.4 - 0.12 * ribH + 0.1 * (micro - 0.5);
-      gBump = 0.0005 * ribH * ribFade;
-      gCoat = 0.3;
+      gRough = 0.46 - 0.12 * ribH + 0.16 * (micro - 0.5);
+      gBump = 0.0008 * ribH * ribFade;
+      gCoat = 0.22;
     } else if (part < 6.5) { // lid top
       float m = patternMask(kind, uvw, cells, aspect, seed + 9.0, density);
       c = mix(t6.rgb, t1.rgb, m * contrast * 0.7);
       float lp = pnoise(vPUv * vec2(40.0, 60.0), 64.0);
       c *= 0.86 + 0.28 * pnoise(vPUv * vec2(5.0, 7.0) + seed, 64.0);
-      gRough = mix(0.76, 0.56, gloss) + 0.14 * (lp - 0.5);
-      gBump = 0.00008 * lp;
+      c *= 0.9 + 0.2 * lp;
+      gRough = mix(0.88, 0.68, gloss) + 0.2 * (lp - 0.5);
+      gBump = 0.0004 * lp * (1.0 - smoothstep(0.1, 0.4, fwidth(vPUv.x * 40.0)));
       gTrans = 0.6; gThick = 1.5;
     } else if (part < 7.5) { // lid underside
       float m = patternMask(kind == 0.0 ? 0.0 : 1.0, uvw, cells, aspect, seed + 13.0, density);
