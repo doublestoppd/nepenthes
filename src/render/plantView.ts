@@ -266,7 +266,9 @@ export class PlantView {
     }
     const settled = lp.grow >= 1 && tg >= 1 && pSettled && (lp.wither <= 0 || lp.wither >= 1);
     const rm = this.rooms.get(leaf.id);
-    return { sig: `${q(lp.grow, s)},${q(tg, s)},${q(lp.wither, s >> 1)}|${ps}|${rm ? q(rm.leaf, 250) + ',' + q(rm.pitcher, 250) : ''}`, settled };
+    // where it is: a leaf rides with its stem as the stem bends, and is drawn again when it has moved a millimetre or so
+    const at = `${q(leaf.anchor[0], 800)},${q(leaf.anchor[1], 800)},${q(leaf.anchor[2], 800)},${q(leaf.dir[0], 60)},${q(leaf.dir[1], 60)},${q(leaf.dir[2], 60)}` + (p ? `,${q(p.frame.o[0], 800)},${q(p.frame.o[1], 800)},${q(p.frame.o[2], 800)}` : '');
+    return { sig: `${at}|${q(lp.grow, s)},${q(tg, s)},${q(lp.wither, s >> 1)}|${ps}|${rm ? q(rm.leaf, 250) + ',' + q(rm.pitcher, 250) : ''}`, settled };
   }
 
   private axisSig(axis: Axis, t: number): { sig: string; settled: boolean } {
@@ -274,7 +276,9 @@ export class PlantView {
     const last = axis.nodes[axis.nodes.length - 1]!;
     const settled = axis.ended && t > last.bornAt + 9;
     // the taper near the tip relaxes over a few days, so include coarse time until settled
-    return { sig: settled ? 'done' : `${q(tip, this.steps)},${q(t, this.steps >> 6)}`, settled };
+    let at = 0;
+    for (const n of axis.nodes) at = (at * 31 + q(n.pos[0], 800) * 3 + q(n.pos[1], 800) * 5 + q(n.pos[2], 800) * 7) % 1000003;
+    return { sig: settled ? 'done' + at : `${at},${q(tip, this.steps)},${q(t, this.steps >> 6)}`, settled };
   }
 
   /** Bring the meshes up to date with the plant at time t. Cheap when nothing changed. */

@@ -63,6 +63,8 @@ export type FromSim = StateMsg | { type: 'built'; gen: number; results: BuildRes
 function axisMark(a: Axis): number {
   let m = a.nodes.length * 7919 + a.flowers.length * 104729 + (a.ended ? 1 : 0);
   for (const n of a.nodes) {
+    // (stems move as they take up load: half a millimetre counts as a change)
+    m += Math.round(n.pos[0] * 2000) * 3 + Math.round(n.pos[1] * 2000) * 5 + Math.round(n.pos[2] * 2000) * 7 + (n.leaf?.tendril ? 13 : 0);
     const l = n.leaf;
     if (!l) {
       m += 0.5;

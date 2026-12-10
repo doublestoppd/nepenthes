@@ -76,6 +76,8 @@ export interface TendrilOrgan {
   r0: number;
   r1: number;
   coiled: boolean;
+  /** true if the coil is round a stem of the shrub, and so holds the plant up */
+  grips?: boolean;
   pitcher: PitcherOrgan | null;
 }
 
@@ -94,7 +96,10 @@ export interface LeafOrgan {
   stemDir: Vec3;
   shape: LeafShape;
   look: LeafLook;
+  /** made a few days after the leaf appears, where the leaf then is */
   tendril: TendrilOrgan | null;
+  /** true once the tendril (or the lack of one) has been decided */
+  tset?: boolean;
 }
 
 export interface StemNode {
@@ -103,6 +108,20 @@ export interface StemNode {
   /** day the growing tip reaches this node */
   bornAt: number;
   leaf: LeafOrgan | null;
+  // --- mechanics (see mech.ts). pos is where the node is now, under load; the rest is what the rod solver keeps.
+  /** the segment from the previous node as it was grown, before any bending (for the first node: where the stem is rooted, or its offset from the parent node) */
+  rv?: Vec3;
+  /** how the stem is turned here by all the bending below, as a quaternion */
+  q?: [number, number, number, number];
+  /** turn of the joint below this node, as a rotation vector, and the bending moment it was last in balance with */
+  bend?: Vec3;
+  tq?: Vec3;
+  /** contact forces at rest: from the ground, from the shrub, and from a tendril's grip */
+  lg?: number;
+  lb?: number;
+  lp?: Vec3;
+  /** where a coiled tendril holds this node */
+  pin?: Vec3;
 }
 
 export interface FlowerOrgan {
@@ -134,6 +153,10 @@ export interface Axis {
   flowers: FlowerOrgan[];
   /** scale of the first leaves (seedlings and young shoots start small) */
   startSize: number;
+  /** a side branch: the stem and node it grows from */
+  parent?: { axis: number; node: number };
+  /** the force this stem last passed on to its parent, newtons */
+  pull?: Vec3;
 }
 
 export interface CareState {

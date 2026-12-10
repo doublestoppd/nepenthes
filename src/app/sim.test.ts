@@ -22,6 +22,23 @@ function harness(seed: number) {
   return { core, mirror, send, apply };
 }
 
+/** The copy shows the same plant: the same stems, nodes and organs, each within half a millimetre of where it is. */
+function same(a: PlantState, b: PlantState): void {
+  expect(a.time).toBeCloseTo(b.time, 9);
+  expect(a.axes.length).toBe(b.axes.length);
+  a.axes.forEach((ax, i) => {
+    const bx = b.axes[i]!;
+    expect(ax.nodes.length).toBe(bx.nodes.length);
+    ax.nodes.forEach((n, k) => {
+      const m = bx.nodes[k]!;
+      for (let c = 0; c < 3; c++) expect(Math.abs(n.pos[c]! - m.pos[c]!)).toBeLessThan(0.0006);
+      expect(n.leaf?.id).toBe(m.leaf?.id);
+      expect(n.leaf?.tendril?.pitcher?.id).toBe(m.leaf?.tendril?.pitcher?.id);
+      expect(n.leaf?.dieAt).toBe(m.leaf?.dieAt);
+    });
+  });
+}
+
 describe('simulation core', () => {
   it('keeps the copy on the main thread identical to the plant it grows, sending only stems that changed', () => {
     const h = harness(7);
@@ -33,11 +50,11 @@ describe('simulation core', () => {
       if (m.axes.length) whole++;
       if (i === 600) h.apply(h.send({ type: 'op', gen: 1, seq: 1, op: { kind: 'water' } }) as StateMsg);
     }
-    const saved = h.send({ type: 'save', gen: 1 }) as { json: string };
-    expect(JSON.stringify(h.mirror)).toBe(saved.json);
+    const saved = JSON.parse((h.send({ type: 'save', gen: 1 }) as { json: string }).json) as PlantState;
+    same(h.mirror, saved);
     expect(h.mirror.time).toBeGreaterThan(69);
-    // most steps change nothing in any stem, so most reports carry only a few numbers
-    expect(whole / reports).toBeLessThan(0.2);
+    // a stem is sent again only when something in it has moved or changed enough to see
+    expect(whole / reports).toBeLessThan(0.6);
   });
 
   it('grows the same plant as the engine called directly', () => {
@@ -48,7 +65,7 @@ describe('simulation core', () => {
       h.apply(h.send({ type: 'advance', gen: 1, days: 0.1, lightDir: [0, 0.6, 0.8] }) as StateMsg);
       advance(direct, 0.1, { lightDir: [0, 0.6, 0.8] });
     }
-    expect(JSON.stringify(h.mirror)).toBe(JSON.stringify(direct));
+    same(h.mirror, direct);
   });
 
   it('builds the same organ mesh as the main thread would, and reports organs that are gone', () => {

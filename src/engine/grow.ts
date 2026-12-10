@@ -1,21 +1,22 @@
 // The growth engine. Plain data in, plain data out: no browser, no renderer.
 //
-// New growth is placed by scoring candidates against light, gravity, the
-// trellis, and collisions with the plant's own parts and the fixed solids.
-// Everything decided here is final: positions and shapes are stored once and
-// never revised, so geometry is persistent across further growth and reloads.
+// Stems are elastic rods (mech.ts): each new segment is grown in the direction the tip is drawn (up, to the light,
+// toward something to climb), and the whole stem then comes to rest under its own weight and that of its leaves and
+// pitchers, on the ground, against the shrub, or hanging from the tendrils that have taken hold. Leaves and pitchers
+// are placed clear of what is round them when they are made, and afterwards ride with the stem as it moves.
 import { Rng, subRng } from '../core/rng';
 import { type Frame, type Vec3, add, addScaled, bezier, clamp, clamp01, cross, dist, dot, framePoint, frameDir, mix, norm, perp, projectOff, rotateAxis, scale, smoothstep, sub } from '../core/vec';
 import { type LeafPlacement, type LeafShape, leafHalfWidth, leafMidrib } from '../geom/leaf';
 import type { LeafLook, RGB } from '../geom/look';
 import { type PitcherShape, PitcherForm } from '../geom/pitcher';
 import { drainCare, newCare, vigour } from './care';
-import { closestOnSeg, Colliders, pointSegDist } from './collide';
+import { closestOnSeg, Colliders } from './collide';
 import { makeGenome, pitcherName } from './genome';
 import { makePitcherLook, makePitcherShape, rollMutation } from './pitcherGen';
 import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
 import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
-import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, supportStems, terrainY } from './world';
+import { QID, type Quat, GRAVITY, qInv, qMul, qRot, solveAxis } from './mech';
+import { type Capsule, CapKind, archY, restingSurface, solidPenetration, supportStems } from './world';
 
 const FULL = { grow: 1, wither: 0 };
 const BARS: Capsule[] = supportStems();
@@ -57,7 +58,7 @@ function takeRow(st: PlantState): number {
   return r;
 }
 
-function startAxis(st: PlantState, kind: AxisKind, pos: Vec3, heading: Vec3, rosetteNodes: number, startSize: number, col: Colliders, env: Env): Axis {
+function startAxis(st: PlantState, kind: AxisKind, pos: Vec3, heading: Vec3, rosetteNodes: number, startSize: number, col: Colliders, env: Env, parent?: { axis: number; node: number }): Axis {
   const id = st.axes.length;
   const rng = subRng(st.seed, id, 5);
   const axis: Axis = {
@@ -75,7 +76,14 @@ function startAxis(st: PlantState, kind: AxisKind, pos: Vec3, heading: Vec3, ros
     startSize,
   };
   st.axes.push(axis);
-  const node: StemNode = { pos, radius: stemRadius(axis, 0), bornAt: st.time, leaf: null };
+  const node: StemNode = { pos, radius: stemRadius(axis, 0), bornAt: st.time, leaf: null, rv: pos, q: QID };
+  if (parent) {
+    // a branch is carried by its parent: its foot is kept as an offset in the parent's own (unbent) frame
+    const pn = st.axes[parent.axis]!.nodes[parent.node]!;
+    axis.parent = parent;
+    node.q = pn.q ?? QID;
+    node.rv = qRot(qInv(node.q), sub(pos, pn.pos));
+  }
   node.leaf = makeLeaf(st, axis, 0, node, heading, col, env);
   axis.nodes.push(node);
   addLeafColliders(col, node.leaf);
@@ -193,12 +201,6 @@ export function swayRoom(st: PlantState): Map<number, SwayRoom> {
   return out;
 }
 
-function distToTrellis(p: Vec3): number {
-  let d = 1e9;
-  for (const b of BARS) d = Math.min(d, pointSegDist(p, b.a, b.b) - b.r);
-  return d;
-}
-
 // ---------------------------------------------------------------- stem
 
 /** Add the next node to an axis. Returns false if the axis has finished. */
@@ -211,63 +213,75 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
   const size = sizeFactor(axis, k);
   const L = mix(g.rosetteInternode * (0.55 + 0.45 * size), g.vineInternode, climb) * P.internode * rng.range(0.88, 1.12);
   const r = stemRadius(axis, k);
-  const heading = axis.heading;
-  const u = perp(heading), v = cross(heading, u);
-  const maxAng = mix(0.2, 0.55, climb);
-  const gap = r + WORLD.barR + 0.004;
-  const held = P.support !== 0;
-  const away = held ? 0 : subRng(st.seed, axis.id, 77).range(0, Math.PI * 2);
-  let best: Vec3 = heading, bestScore = -1e9;
-  const N = 32;
-  for (let c = 0; c < N; c++) {
-    let dir = heading;
+  const bars = barsOf(st);
+  // the way the tip points now, after everything below it has bent
+  const T = k >= 2 ? norm(sub(prev.pos, axis.nodes[k - 2]!.pos)) : axis.heading;
+  // What draws a growing tip: up (against gravity), toward the light, and toward anything near enough to climb.
+  const up = mix(1.1, 0.5, climb);
+  let want: Vec3 = [T[0] + 0.3 * P.lightPull * env.lightDir[0], T[1] + up + 0.3 * P.lightPull * env.lightDir[1], T[2] + 0.3 * P.lightPull * env.lightDir[2]];
+  want = add(want, [rng.range(-0.1, 0.1), rng.range(-0.05, 0.05), rng.range(-0.1, 0.1)]);
+  if (climb > 0 && bars.length) {
+    // a climber's tip sweeps round as it grows and turns toward what it touches or shades it: here, the nearest stem
+    // of the shrub within reach. Once it is alongside, it runs up it.
+    let bd = 1e9, bc: Vec3 | null = null, bb: Capsule | null = null;
+    for (const b of bars) {
+      const c = closestOnSeg(prev.pos, b.a, b.b), d = dist(prev.pos, c) - b.r;
+      if (d < bd) {
+        bd = d;
+        bc = c;
+        bb = b;
+      }
+    }
+    if (bc && bb && bd < 0.3) {
+      const to = norm(sub(bc, prev.pos));
+      const along = norm(sub(bb.b, bb.a));
+      const sgn = along[1] >= 0 ? 1 : -1;
+      const near = smoothstep(0.004, 0.05, bd - r);
+      want = add(want, scale(to, climb * 1.1 * near * (1 - smoothstep(0.2, 0.3, bd))));
+      want = add(want, scale(along, sgn * climb * 0.5 * (1 - near)));
+    }
+  } else if (climb === 0) {
+    // a rosette stays over its roots
+    want = add(want, [-prev.pos[0] * 4, 0, -prev.pos[2] * 4]);
+  }
+  // (the scene has only so much room: far from its roots a stem turns back. This is a limit of the stage, not botany.)
+  const rho = Math.hypot(prev.pos[0], prev.pos[2]);
+  if (rho > 0.8) want = add(want, scale([-prev.pos[0] / rho, 0, -prev.pos[2] / rho], (rho - 0.8) * 5));
+  let dir = norm(want);
+  // a stem cannot kink: it turns only so far in one internode
+  const maxAng = mix(0.25, 0.5, climb);
+  const ang = Math.acos(clamp(dot(dir, T), -1, 1));
+  if (ang > maxAng) {
+    const axisR = norm(cross(T, dir));
+    dir = norm(rotateAxis(T, axisR, maxAng));
+  }
+  // if that way is blocked by something solid (a pitcher, another stem), feel for a way round it
+  const u = perp(dir), v = cross(dir, u);
+  let best = dir, bestPen = 1e9;
+  for (let c = 0; c < 9; c++) {
+    let d = dir;
     if (c > 0) {
-      const ang = maxAng * Math.sqrt(rng.next()), az = rng.range(0, Math.PI * 2);
-      const t = Math.tan(ang);
-      dir = norm([heading[0] + (u[0] * Math.cos(az) + v[0] * Math.sin(az)) * t, heading[1] + (u[1] * Math.cos(az) + v[1] * Math.sin(az)) * t, heading[2] + (u[2] * Math.cos(az) + v[2] * Math.sin(az)) * t]);
+      const az = (c / 8) * Math.PI * 2, t = Math.tan(0.3);
+      d = norm([dir[0] + (u[0] * Math.cos(az) + v[0] * Math.sin(az)) * t, dir[1] + (u[1] * Math.cos(az) + v[1] * Math.sin(az)) * t, dir[2] + (u[2] * Math.cos(az) + v[2] * Math.sin(az)) * t]);
     }
-    const e = addScaled(prev.pos, dir, L);
-    let s = rng.range(0, 0.04);
-    s += (1.25 - 0.35 * climb) * dir[1]; // grow up, against gravity
-    s += 0.5 * P.lightPull * dot(dir, env.lightDir); // lean to the light
-    s -= 1.6 * (1 - dot(dir, heading)); // do not kink
-    if (!held) {
-      // Nothing to climb: a vine cannot hold itself up, so it trails over the moss with only its tip turned upward,
-      // each stem wandering off its own way and none of them far.
-      if (climb > 0) {
-        s -= climb * (1.25 - 0.35 * climb) * dir[1]; // (its own weight cancels the urge to rise)
-        s -= climb * 70 * Math.max(0, e[1] - terrainY(e[0], e[2]) - 0.03);
-        s -= climb * 0.6 * Math.max(0, -dir[1] - 0.5); // it settles down; it does not dive
-        s += 0.5 * climb * (dir[0] * Math.cos(away) + dir[2] * Math.sin(away));
-        s -= 45 * Math.max(0, Math.hypot(e[0], e[2]) - 0.7);
-      } else s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07);
-    } else if (climb > 0) {
-      const d = distToTrellis(e);
-      s -= climb * 12 * Math.min(0.25, Math.abs(d - gap)); // lean on the support
-      if (e[2] < WORLD.supportZ + WORLD.barR + r + 0.002) s -= 5; // stay in front of it
-    } else {
-      s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07); // a rosette stays over its pot
+    const e = addScaled(prev.pos, d, L);
+    const pen = col.penetration(prev.pos, e, r, (tag, kd) => tag === axis.id || kd === CapKind.leaf || kd === CapKind.tendril || kd === CapKind.bar, 0.002) + solidPenetration(e, r);
+    if (pen < bestPen - 1e-6) {
+      bestPen = pen;
+      best = d;
     }
-    if (held) {
-      s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.supportHalfW - 0.015));
-      s -= 6 * Math.max(0, e[2] - 0.12);
-    }
-      const pen = col.penetration(prev.pos, e, r, (tag, kd) => tag === axis.id || kd === CapKind.leaf || kd === CapKind.tendril, 0.002);
-    if (pen > 0) s -= 40 + 2000 * pen;
-    s -= 300 * solidPenetration(e, r + 0.002);
-    if (s > bestScore) {
-      bestScore = s;
-      best = dir;
-    }
+    if (pen <= 0) break;
   }
   const e = addScaled(prev.pos, best, L);
-  if ((held && e[1] > archY(e[0]) + 0.02) || k >= 48) {
+  if ((bars.length > 0 && e[1] > archY(e[0]) + 0.02) || k >= 48) {
     axis.ended = true;
     return false;
   }
   const rate = Math.max(0.05, vigour(st.care) * P.growthRate);
   const plast = (g.plastochron * mix(0.8, 1.12, climb) * rng.range(0.9, 1.1)) / rate;
-  const node: StemNode = { pos: e, radius: r, bornAt: prev.bornAt + plast, leaf: null };
+  const tipQ: Quat = prev.q ?? QID;
+  // the new segment is remembered as it was grown, in the stem's own frame, so that it can bend from there
+  const node: StemNode = { pos: e, radius: r, bornAt: prev.bornAt + plast, leaf: null, rv: qRot(qInv(tipQ), scale(best, L)), q: tipQ };
   axis.heading = best;
   axis.ref = projectOff(axis.ref, best);
   const saveTime = st.time;
@@ -277,6 +291,146 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
   col.add(prev.pos, e, r, axis.id);
   addLeafColliders(col, node.leaf);
   return true;
+}
+
+// ---------------------------------------------------------------- mechanics: weight, rest, and organs riding along
+
+/** Weight carried at a node, newtons: its stretch of stem, its leaf, and its pitcher with the fluid in it, if it hangs. */
+function nodeWeight(st: PlantState, axis: Axis, k: number): number {
+  const n = axis.nodes[k]!, t = st.time;
+  let kg = 0;
+  if (k > 0 && n.rv) kg += 1000 * Math.PI * n.radius * n.radius * Math.hypot(n.rv[0], n.rv[1], n.rv[2]);
+  const l = n.leaf;
+  if (l && t >= l.bornAt && t < l.shedAt) {
+    const gl = clamp01((t - l.bornAt) / l.growDays);
+    // a blade about 0.6 mm thick, midrib included; a withered one has dried out
+    kg += 0.7 * l.shape.length * l.shape.width * 0.0006 * 1000 * gl * (t > l.dieAt ? 0.5 : 1);
+    const p = l.tendril?.pitcher;
+    if (p && t >= p.startAt) {
+      const o = p.frame.o;
+      const resting = o[1] - restingSurface(o[0], o[2], 0) < 0.02;
+      if (!resting) {
+        const gp = clamp01((t - p.startAt) / p.growDays), h = p.shape.height;
+        const rr = (h * p.shape.profile.reduce((x, y) => x + y, 0)) / p.shape.profile.length;
+        // a wall about a millimetre thick, and digestive fluid in the lower quarter
+        kg += gp * gp * gp * (2 * Math.PI * rr * h * 0.001 * 1000 + (t > p.dieAt ? 0.05 : 0.25) * Math.PI * rr * rr * h * 1000);
+      }
+    }
+  }
+  return kg * GRAVITY;
+}
+
+/** Move a tendril's two ends by d0 and d1, the points between by a share of each. */
+function shiftTendril(td: TendrilOrgan, d0: Vec3, d1: Vec3): void {
+  const n = td.pts.length;
+  for (let i = 0; i < n; i++) {
+    const u = n > 1 ? i / (n - 1) : 0, a = (1 - u) * (1 - u), b = u * u;
+    const q = td.pts[i]!;
+    td.pts[i] = [q[0] + d0[0] * a + d1[0] * b, q[1] + d0[1] * a + d1[1] * b, q[2] + d0[2] * a + d1[2] * b];
+  }
+}
+
+const leafTip = (l: LeafOrgan): Vec3 => {
+  const m = leafMidrib(l.shape, leafPlacement(l), FULL);
+  return m.p[m.p.length - 1]!;
+};
+
+/** Carry a leaf, its tendril and its pitcher along with their node as the stem moves from (p0, q0) to (p1, q1). */
+function carryLeaf(l: LeafOrgan, node: StemNode, p0: Vec3, q0: Quat, p1: Vec3, q1: Quat): void {
+  const R = qMul(q1, qInv(q0));
+  const mv = (x: Vec3): Vec3 => add(p1, qRot(R, sub(x, p0)));
+  const tip0 = l.tendril ? leafTip(l) : null;
+  l.anchor = mv(l.anchor);
+  l.dir = norm(qRot(R, l.dir));
+  l.side = norm(projectOff(qRot(R, l.side), l.dir));
+  l.stemDir = norm(qRot(R, l.stemDir));
+  // a blade that is pressed into the ground is turned up by it until it lies on the moss
+  for (let i = 0; i < 10; i++) {
+    let sunk = 0;
+    for (const [, b, r, j] of bladeCapsules(l.shape, leafPlacement(l))) if (j >= 2) sunk = Math.max(sunk, solidPenetration(b, r));
+    if (sunk < 0.003) break;
+    l.dir = norm([l.dir[0], l.dir[1] + 0.14, l.dir[2]]);
+    l.side = norm(projectOff(l.side, l.dir));
+  }
+  const td = l.tendril;
+  if (!td || !tip0) return;
+  const tip1 = leafTip(l);
+  const p = td.pitcher;
+  if (node.pin) {
+    // held by its coil: the coil and the pitcher stay where they are, and only the near end follows the leaf
+    shiftTendril(td, sub(tip1, tip0), [0, 0, 0]);
+  } else {
+    // A tendril is too slender to hold its pitcher out sideways: whatever way the stem turns, the far end keeps its
+    // place below the leaf tip, and the pitcher hangs plumb from it (or goes on sitting on the moss, if it sat there).
+    const end0 = td.pts[td.pts.length - 1]!;
+    let end1: Vec3 = add(end0, sub(tip1, tip0));
+    if (p) {
+      const surf0 = restingSurface(end0[0], end0[2], 0), surf1 = restingSurface(end1[0], end1[2], 0);
+      if (end0[1] - surf0 < 0.02) end1 = [end1[0], surf1 + (end0[1] - surf0), end1[2]];
+      let lift = 0;
+      for (const s of pitcherSpheres(p.shape, { ...p.frame, o: end1 })) lift = Math.max(lift, solidPenetration(s.c, s.r));
+      end1 = [end1[0], end1[1] + lift, end1[2]];
+      p.frame = { ...p.frame, o: end1 };
+    } else end1 = [end1[0], end1[1] + solidPenetration(end1, td.r1), end1[2]];
+    shiftTendril(td, sub(tip1, tip0), sub(end1, end0));
+  }
+  td.pts[0] = [tip1[0], tip1[1], tip1[2]];
+  if (p) td.pts[td.pts.length - 1] = [p.frame.o[0], p.frame.o[1], p.frame.o[2]];
+}
+
+/**
+ * Let every stem come to rest under its present loads, and carry its organs with it. Returns how far anything moved.
+ */
+function relax(st: PlantState): number {
+  const bars = barsOf(st);
+  let moved = 0;
+  for (const axis of st.axes) {
+    const nodes = axis.nodes;
+    if (!nodes[0]!.rv) return 0; // (a plant from before stems could bend)
+    const old = nodes.map((n) => ({ p: n.pos, q: n.q ?? QID }));
+    let root = { p: nodes[0]!.rv!, q: QID as Quat };
+    if (axis.parent) {
+      const pn = st.axes[axis.parent.axis]!.nodes[axis.parent.node]!;
+      root = { p: add(pn.pos, qRot(pn.q ?? QID, nodes[0]!.rv!)), q: pn.q ?? QID };
+    }
+    const weight = nodes.map((_, k) => nodeWeight(st, axis, k));
+    const extra: (Vec3 | null)[] = nodes.map(() => null);
+    for (const c of st.axes) if (c.parent && c.parent.axis === axis.id && c.pull) extra[c.parent.node] = add(extra[c.parent.node] ?? [0, 0, 0], c.pull);
+    const out = solveAxis({ axis, root, time: st.time, weight, extra, bars });
+    axis.pull = out.rootForce;
+    moved = Math.max(moved, out.moved);
+    for (let k = 0; k < nodes.length; k++) {
+      const n = nodes[k]!, o = old[k]!, q1 = n.q ?? QID;
+      const turned = Math.abs(o.q[0] - q1[0]) + Math.abs(o.q[1] - q1[1]) + Math.abs(o.q[2] - q1[2]) + Math.abs(o.q[3] - q1[3]);
+      if (dist(o.p, n.pos) < 2e-5 && turned < 2e-5) continue;
+      if (n.leaf && n.leaf.shedAt > st.time) carryLeaf(n.leaf, n, o.p, o.q, n.pos, q1);
+      const R = qMul(q1, qInv(o.q));
+      for (const f of axis.flowers) if (f.node === k) f.dir = norm(qRot(R, f.dir));
+    }
+  }
+  return moved;
+}
+
+/** A few days after a leaf appears its tendril starts to grow: decide then, where the leaf now is, where it will go. */
+function setTendrils(st: PlantState, col: Colliders): boolean {
+  let any = false;
+  for (const axis of st.axes) {
+    for (let k = 0; k < axis.nodes.length; k++) {
+      const n = axis.nodes[k]!, l = n.leaf;
+      if (!l || l.tset || st.time < l.bornAt + l.growDays * 0.4) continue;
+      l.tset = true;
+      if (l.tendril) continue; // (a plant from before tendrils were made late)
+      any = true;
+      const td = makeTendril(st, axis, k, l, col, subRng(st.seed, l.id, 22), climbFactor(axis, k), sizeFactor(axis, k));
+      l.tendril = td;
+      const p = td.pitcher;
+      if (p && l.shedAt < p.dieAt + PITCHER_SENESCE_DAYS + 2) l.shedAt = p.dieAt + PITCHER_SENESCE_DAYS + 2;
+      if (p && l.dieAt < p.dieAt - 2) l.dieAt = Math.min(l.shedAt - LEAF_SENESCE_DAYS - 1, p.dieAt + 1);
+      // a tendril that has wound round the shrub holds the stem there from now on
+      if (td.grips && k > 0) n.pin = [n.pos[0], n.pos[1], n.pos[2]];
+    }
+  }
+  return any;
 }
 
 // ---------------------------------------------------------------- leaf
@@ -381,10 +535,6 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
     look,
     tendril: null,
   };
-  leaf.tendril = makeTendril(st, axis, k, leaf, col, rng, climb, size);
-  const p = leaf.tendril?.pitcher;
-  if (p && leaf.shedAt < p.dieAt + PITCHER_SENESCE_DAYS + 2) leaf.shedAt = p.dieAt + PITCHER_SENESCE_DAYS + 2;
-  if (p && leaf.dieAt < p.dieAt - 2) leaf.dieAt = Math.min(leaf.shedAt - LEAF_SENESCE_DAYS - 1, p.dieAt + 1);
   return leaf;
 }
 
@@ -575,7 +725,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   const D = dist(T, B);
   const slack = Math.max(0, chosen.len - D);
   let pts: Vec3[] = [];
-  let coiled = false;
+  let coiled = false, grips = false;
   let coilAt: [number, number] | null = null;
 
   // an upper tendril coils round a trellis bar if one is within reach
@@ -605,6 +755,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     for (let i = 0; i < 6; i++) pts.push(bezier(T, addScaled(T, dT, d0 * 0.4), addScaled(h0, t0, -d0 * 0.35), h0, i / 6));
     coilAt = [pts.length, pts.length + helix.length - 1];
     pts = pts.concat(helix);
+    grips = true;
     for (let i = 1; i <= 8; i++) pts.push(bezier(h1, addScaled(h1, t1, d1 * 0.35), add(addScaled(B, e, -d1 * 0.4), [0, -slack * 0.3, 0]), B, i / 8));
     coiled = true;
   } else {
@@ -637,7 +788,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
 
   const prng = subRng(st.seed, pid, 78);
   const look = makePitcherLook(prng, g.palette, g.traits, { upper, upperness: climb, height: shape.height, tendrilRadius: r1, pattern: mut?.pattern, hueShift: mut?.hueShift, theme: mut?.theme });
-  const startAt = leaf.bornAt + leaf.growDays * 0.95;
+  const startAt = Math.max(st.time, leaf.bornAt + leaf.growDays * 0.95);
   const growDays = prng.range(8, 11) * mix(0.7, 1, size);
   const openAt = startAt + growDays + prng.range(0.5, 1.5);
   const pitcher: PitcherOrgan = {
@@ -655,7 +806,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     dieAt: openAt + g.pitcherLife * prng.range(0.85, 1.2) * mix(0.7, 1, size),
     fed: [],
   };
-  return { pts, r0, r1, coiled, pitcher };
+  return { pts, r0, r1, coiled, grips, pitcher };
 }
 
 // ---------------------------------------------------------------- branching and flowering
@@ -705,7 +856,7 @@ function considerBranching(st: PlantState, env: Env, col: Colliders): void {
       }
     }
     const h = best!;
-    startAxis(st, 'branch', addScaled(n.pos, projectOff(h, stemDir), n.radius), h, 3, 0.6, col, env);
+    startAxis(st, 'branch', addScaled(n.pos, projectOff(h, stemDir), n.radius), h, 3, 0.6, col, env, { axis: main.id, node: k });
   }
 }
 
@@ -732,6 +883,7 @@ export function advance(st: PlantState, days: number, env: Env = DEFAULT_ENV): v
   let remaining = days;
   let col: Colliders | null = null;
   const colliders = (): Colliders => (col ??= buildColliders(st));
+  let drift = 0;
   while (remaining > 1e-9) {
     const dt = Math.min(0.25, remaining);
     remaining -= dt;
@@ -751,6 +903,13 @@ export function advance(st: PlantState, days: number, env: Env = DEFAULT_ENV): v
       considerBranching(st, env, colliders());
     }
     considerFlowering(st);
+    if (setTendrils(st, colliders())) col = null;
+    // everything comes to rest under the day's loads; what the plant grows round next is where things are now
+    drift += relax(st);
+    if (drift > 0.001) {
+      col = null;
+      drift = 0;
+    }
     // neglect: a badly kept plant drops its oldest leaves early
     if (st.care.health < 0.3 && Math.floor(st.time / 2) !== Math.floor(before / 2)) {
       let oldest: LeafOrgan | null = null;

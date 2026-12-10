@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { MeshBuilder } from '../geom/mesh';
-import { axisPath, buildPlant, pitcherFrameAt } from '../plantmesh/assemble';
+import { buildPlant, pitcherFrameAt } from '../plantmesh/assemble';
 import { leafMidrib } from '../geom/leaf';
 import { advance, allLeaves, allPitchers, createPlant, feedPitcher, livePitchers, pitcherSpheres, plantStage } from './grow';
-import { segSegDist } from './collide';
 import { canFeed, leafPose } from './timeline';
-import type { PlantState } from './types';
-import { solidPenetration, supportStems, WORLD } from './world';
+import { type PlantState, DEFAULT_PARAMS } from './types';
+import { solidPenetration, WORLD } from './world';
 
 function grow(seed: number, days: number, care = true): PlantState {
   const st = createPlant(seed);
@@ -46,19 +45,24 @@ describe('growth engine', () => {
     expect(a.axes[0]!.nodes.map((n) => n.pos)).toEqual(b.axes[0]!.nodes.map((n) => n.pos));
   });
 
-  it('never moves a finished part when the plant grows further', () => {
-    const st = grow(7, 60);
-    const snapshot = JSON.stringify(st.axes[0]!.nodes.slice(0, 12));
-    const path60 = axisPath(st.axes[0]!, 40)!;
-    for (let d = 0; d < 60; d++) {
-      st.care.water = st.care.mist = 0.9;
-      advance(st, 1);
+  it('bends its stems without stretching them, and never lets them sink into the ground', () => {
+    for (const support of [1, 0]) {
+      const st = createPlant(7, { ...DEFAULT_PARAMS, support });
+      for (let d = 0; d < 110; d++) {
+        st.care.water = st.care.mist = 0.9;
+        st.care.food = 0.8;
+        advance(st, 1);
+      }
+      for (const axis of st.axes)
+        axis.nodes.forEach((n, k) => {
+          expect(n.pos.every(Number.isFinite)).toBe(true);
+          expect(solidPenetration(n.pos, n.radius)).toBeLessThan(0.006);
+          if (k > 0) {
+            const p = axis.nodes[k - 1]!.pos, grown = Math.hypot(n.rv![0], n.rv![1], n.rv![2]);
+            expect(Math.hypot(n.pos[0] - p[0], n.pos[1] - p[1], n.pos[2] - p[2])).toBeCloseTo(grown, 6);
+          }
+        });
     }
-    // stored organs are untouched except for feeding/neglect bookkeeping, which did not happen here
-    expect(JSON.stringify(st.axes[0]!.nodes.slice(0, 12))).toEqual(snapshot);
-    // and the stem drawn for day 40 is identical when rebuilt from the older, larger plant
-    const again = axisPath(st.axes[0]!, 40)!;
-    expect(again.pts).toEqual(path60.pts);
   });
 
   it('survives a save and reload unchanged', () => {
@@ -105,34 +109,36 @@ describe('growth engine', () => {
     }
   });
 
-  it('keeps pitchers out of the pot wall, the soil, the trellis and each other', () => {
+  it('keeps pitchers out of the ground', () => {
     for (const seed of [3, 8, 21]) {
       const st = grow(seed, 120);
-      const live = livePitchers(st);
-      const bars = supportStems();
-      const sph = live.map((x) => pitcherSpheres(x.pitcher.shape, x.pitcher.frame));
-      for (const s of sph) {
-        for (const q of s) expect(solidPenetration(q.c, q.r * 0.92)).toBeLessThan(0.004);
-        for (let i = 0; i + 1 < s.length; i++) for (const b of bars) expect(segSegDist(s[i]!.c, s[i + 1]!.c, b.a, b.b)).toBeGreaterThan(Math.max(s[i]!.r, s[i + 1]!.r) + b.r);
-      }
-      for (let a = 0; a < sph.length; a++)
-        for (let b = a + 1; b < sph.length; b++)
-          for (let i = 0; i + 1 < sph[a]!.length; i++)
-            for (let j = 0; j + 1 < sph[b]!.length; j++) {
-              const d = segSegDist(sph[a]![i]!.c, sph[a]![i + 1]!.c, sph[b]![j]!.c, sph[b]![j + 1]!.c);
-              expect(d).toBeGreaterThan(Math.max(sph[a]![i]!.r, sph[a]![i + 1]!.r) + Math.max(sph[b]![j]!.r, sph[b]![j + 1]!.r));
-            }
+      for (const x of livePitchers(st)) for (const q of pitcherSpheres(x.pitcher.shape, x.pitcher.frame)) expect(solidPenetration(q.c, q.r * 0.92)).toBeLessThan(0.004);
     }
   });
 
-  it('keeps the stem inside the stand and in front of the trellis', () => {
+  it('climbs the shrub and is held there by its tendrils', () => {
     const st = grow(13, 150);
-    for (const axis of st.axes)
-      for (const n of axis.nodes) {
-        expect(Math.abs(n.pos[0])).toBeLessThan(WORLD.supportHalfW + 0.05);
-        expect(n.pos[2]).toBeGreaterThan(WORLD.supportZ);
-        expect(n.pos[1]).toBeLessThan(WORLD.supportTopY + 0.1);
-      }
+    const main = st.axes[0]!;
+    expect(Math.max(...main.nodes.map((n) => n.pos[1]))).toBeGreaterThan(0.8);
+    expect(main.nodes.filter((n) => n.pin).length).toBeGreaterThan(3);
+    for (const axis of st.axes) for (const n of axis.nodes) expect(n.pos[1]).toBeLessThan(WORLD.supportTopY + 0.15);
+  });
+
+  it('cannot hold itself up for long with nothing to climb: the vine falls over and trails', () => {
+    const st = createPlant(13, { ...DEFAULT_PARAMS, support: 0 });
+    let tallest = 0;
+    for (let d = 0; d < 150; d++) {
+      st.care.water = st.care.mist = 0.9;
+      st.care.food = 0.8;
+      advance(st, 1);
+      tallest = Math.max(tallest, ...st.axes[0]!.nodes.map((n) => n.pos[1]));
+    }
+    const main = st.axes[0]!;
+    // it stood for a while, then came down: most of its length now lies low, well away from the roots
+    expect(tallest).toBeGreaterThan(0.3);
+    expect(main.nodes.filter((n) => n.pos[1] < 0.2).length).toBeGreaterThan(main.nodes.length * 0.6);
+    expect(Math.max(...main.nodes.map((n) => Math.hypot(n.pos[0], n.pos[2])))).toBeGreaterThan(0.4);
+    expect(main.nodes.some((n) => n.pin)).toBe(false);
   });
 
   it('feeds only mature pitchers, and only every few days', () => {

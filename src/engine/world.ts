@@ -21,7 +21,7 @@ export const WORLD = {
 } as const;
 
 /** Layout of the surroundings. A plant saved in an older layout (pot and trellis) is regrown here. */
-export const WORLD_VERSION = 3;
+export const WORLD_VERSION = 4;
 
 export interface Capsule {
   a: Vec3;
