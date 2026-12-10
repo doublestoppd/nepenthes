@@ -112,6 +112,7 @@ export class Game {
     this.demo = q.has('demo');
     if (q.get('lens') === '0') this.stage.look.lens = false;
     if (q.get('reduced') === '1') this.stage.look.reduced = true;
+    if (q.get('drama') === '0') this.stage.look.drama = false;
     const saved = this.demo ? null : this.load();
     if (this.demo) {
       this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);

@@ -91,6 +91,10 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
           <input type="checkbox" checked={s.look.lens !== false} onChange={(e) => game.setLook({ lens: e.target.checked })} />
         </label>
         <label className="row">
+          <span>Dramatic colour (deep shadows, more contrast)</span>
+          <input type="checkbox" checked={s.look.drama !== false} onChange={(e) => game.setLook({ drama: e.target.checked })} />
+        </label>
+        <label className="row">
           <span>Reduce quality (for a slow device)</span>
           <input type="checkbox" checked={s.look.reduced === true} onChange={(e) => game.setLook({ reduced: e.target.checked })} />
         </label>

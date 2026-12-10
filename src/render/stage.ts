@@ -25,6 +25,8 @@ export interface LookSettings {
   hour: number | null;
   /** depth of field, contact shading and vignette (one extra full-screen pass) */
   lens?: boolean;
+  /** the "dramatic" colour grade: deeper shadows, more contrast, slightly muted colour; on unless set to false */
+  drama?: boolean;
   /** true = draw at reduced quality (fewer pixels, smaller shadow map) for a slow device; off by default */
   reduced?: boolean;
 }
@@ -84,12 +86,26 @@ float coc(float z) {
 }
 // brightness as the eye sees it after tone mapping, so a bright edge counts no more than a dim one
 float fxl(vec3 c) { c = c / (1.0 + c); return sqrt(dot(c, vec3(0.299, 0.587, 0.114))); }
+uniform float uDrama;
+// The "dramatic" colour grade, applied to the finished picture: more contrast with deep shadows, colour held back a
+// little, and a cool cast in the dark parts.
+vec3 grade(vec3 c) {
+  if (uDrama <= 0.0) return c;
+  c = clamp(c, 0.0, 1.0);
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.8 * uDrama);
+  c = max(vec3(0.0), (c - 0.03 * uDrama) / (1.0 - 0.03 * uDrama));
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  c = mix(vec3(l), c, 1.0 - 0.12 * uDrama);
+  c += uDrama * vec3(-0.014, 0.004, 0.02) * (1.0 - l) * smoothstep(0.0, 0.25, l);
+  return c;
+}
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
   if (uLens < 0.5) {
     gl_FragColor = vec4(texture2D(tColor, vUv).rgb, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+  gl_FragColor.rgb = grade(gl_FragColor.rgb);
     return;
   }
   float z = viewZ(vUv);
@@ -144,6 +160,7 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  gl_FragColor.rgb = grade(gl_FragColor.rgb);
 }`;
 
 export class Stage {
@@ -234,7 +251,7 @@ export class Stage {
     this.postMat = new THREE.ShaderMaterial({
       uniforms: {
         tColor: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() },
-        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 }, uLens: { value: 1 },
+        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 }, uLens: { value: 1 }, uDrama: { value: 1 },
       },
       depthTest: false,
       depthWrite: false,
@@ -465,6 +482,8 @@ export class Stage {
     u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
     u.uH!.value = size.y;
     u.uLens!.value = lens ? 1 : 0;
+    // (full strength by day; eased at night, where the picture is dark already and would otherwise sink into black)
+    u.uDrama!.value = this.look.drama === false ? 0 : 0.3 + 0.7 * this.daylight;
     this.renderer.render(this.postScene, this.postCam);
     // the dust motes go on top of the finished picture, untouched by the lens
     this.renderer.autoClear = false;
