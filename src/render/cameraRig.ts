@@ -15,6 +15,8 @@ export class CameraRig {
   private goal = { x: 0, y: 0.1, d: 4, z: 0 };
   bounds: ViewBounds = { minX: -0.6, maxX: 0.6, minY: -1.05, maxY: 1.4 };
   readonly minDist = 0.3;
+  /** Where the centre of the view may be. */
+  focusBox: ViewBounds = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: 1.2 };
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch = 0;
   private moved = 0;
@@ -50,6 +52,10 @@ export class CameraRig {
     const rx = Math.max(0, ((b.maxX - b.minX) * m) / 2 - halfW + 0.04), ry = Math.max(0, ((b.maxY - b.minY) * m) / 2 - halfH + 0.04);
     g.x = Math.min(cx + rx, Math.max(cx - rx, g.x));
     g.y = Math.min(cy + ry, Math.max(cy - ry, g.y));
+    // and its centre must stay on the plant and stand, so a close view cannot wander onto bare wall or floor
+    const f = this.focusBox;
+    g.x = Math.min(f.maxX, Math.max(f.minX, g.x));
+    g.y = Math.min(Math.max(f.maxY, cy - ry), Math.max(Math.min(f.minY, cy + ry), g.y));
     // ease the focus depth back to the plant's centre plane as the view widens
     const k = Math.min(1, Math.max(0, (g.d - 0.6) / 1.2));
     g.z = g.z * (1 - k);

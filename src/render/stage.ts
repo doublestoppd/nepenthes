@@ -102,6 +102,7 @@ export class Stage {
     let top = 0.35;
     for (const a of st.axes) for (const n of a.nodes) if (n.bornAt <= t && n.pos[1] > top) top = n.pos[1];
     this.rig.bounds = { minX: -0.62, maxX: 0.62, minY: WORLD.floorY - 0.04, maxY: Math.max(1.6, top + 0.3) };
+    this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: Math.max(0.3, top + 0.05) };
   }
 
   private applyTimeOfDay(): void {

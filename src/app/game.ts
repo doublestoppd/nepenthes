@@ -9,7 +9,8 @@ import { Sound } from './sound';
 
 const SAVE_KEY = 'nepenthes.save.v1';
 /** game days per real second */
-export const SPEEDS = [0.08, 0.35, 1.5];
+/** Plant days per real second. At 1x a day lasts 40 s, so a full watering lasts about five minutes. */
+export const SPEEDS = [0.025, 0.1, 0.5];
 export const SPEED_LABELS = ['1×', '4×', '20×'];
 
 export interface SelectedInfo {
@@ -298,6 +299,11 @@ export class Game {
   feed(id?: number): void {
     const st = this.plant;
     let target = id ?? this.selected ?? undefined;
+    // the toolbar button skips a selected pitcher that cannot take an insect and finds one that can
+    if (id === undefined && target !== undefined) {
+      const sel = findPitcher(st, target);
+      if (!sel || !canFeed(sel.pitcher, st.time)) target = undefined;
+    }
     if (target === undefined) {
       const ready = livePitchers(st).filter((x) => canFeed(x.pitcher, st.time) && this.stage.plant.spots.has(x.pitcher.id));
       ready.sort((a, b) => (a.pitcher.fed[a.pitcher.fed.length - 1] ?? -1) - (b.pitcher.fed[b.pitcher.fed.length - 1] ?? -1));

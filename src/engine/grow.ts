@@ -540,6 +540,8 @@ export function advance(st: PlantState, days: number, env: Env = DEFAULT_ENV): v
     const before = st.time;
     st.time += dt;
     drainCare(st.care, dt);
+    // until a pitcher has opened there is nothing to feed, so the plant lives on its seed reserve
+    if (st.care.food < 0.45 && !allPitchers(st).some((x) => x.pitcher.openAt <= st.time)) st.care.food = 0.45;
     for (const axis of st.axes) {
       let guard = 0;
       while (!axis.ended && axis.nodes[axis.nodes.length - 1]!.bornAt <= st.time && guard++ < 8) {
