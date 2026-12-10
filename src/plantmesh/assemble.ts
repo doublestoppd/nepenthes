@@ -1,6 +1,6 @@
 // Turns engine state at a given time into mesh data, organ by organ.
 // Pure TypeScript: the same code can feed three.js or another engine.
-import { type Frame, type Vec3, clamp01, dist, mix, norm, smoothstep, sub } from '../core/vec';
+import { type Frame, type Vec3, clamp01, dist, mix, norm, scale, smoothstep, sub } from '../core/vec';
 import { buildFlowerSpike } from '../geom/flower';
 import { buildLeaf, leafMidrib } from '../geom/leaf';
 import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LOOK_ROW_FLOATS } from '../geom/look';
@@ -47,7 +47,7 @@ export function pitcherFrameAt(leaf: LeafOrgan, t: number): { frame: Frame; tip:
  * along `dir0`, and steer toward the original course a short way ahead, turning no faster than the radius allows.
  * The ends stay where they were.
  */
-function relaxBends(path: Vec3[], dir0: Vec3, rMin: number): void {
+function relaxBends(path: Vec3[], dir0: Vec3, rMin: number, endPull = 1): void {
   const n = path.length;
   if (n < 3) return;
   const cum: number[] = [0];
@@ -87,7 +87,9 @@ function relaxBends(path: Vec3[], dir0: Vec3, rMin: number): void {
     path[k] = P;
   }
   // bring the end back to where it belongs, spreading the difference smoothly along the length
-  const E = src[n - 1]!, miss = sub(E, path[n - 1]!);
+  // (a tendril that has only just started is too short to reach round to its planned end; it is left to run free)
+  if (endPull <= 0) return;
+  const E = src[n - 1]!, miss = scale(sub(E, path[n - 1]!), endPull);
   for (let k = 1; k < n; k++) {
     const u = k / (n - 1), w = u * u * (3 - 2 * u);
     const q = path[k]!;
@@ -121,7 +123,8 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // the strand thickens from a thread as the leaf emerges
   const gs = mix(0.3, 1, lp.grow) * mix(0.12, 1, smoothstep(0, 0.12, lp.grow));
   const rs = mix(0.55, 1, tg);
-  const rTip = (td ? td.r0 : leaf.shape.tipRadius) * (td && tg > 0 ? rs : gs);
+  // no jump in thickness at the leaf tip when the tendril starts
+  const rTip = td ? td.r0 * mix(Math.min(gs, 0.62), rs, smoothstep(0, 0.2, tg)) : leaf.shape.tipRadius * gs;
   // radius of the stem at this node (the leaf's clasp width was derived from it): the strand is never thicker than the stem it grows from
   const nodeR = leaf.shape.clasp / 2.6;
   const rBase = Math.max(rTip, Math.min(0.0029, leaf.shape.width * 0.04, nodeR * 0.48) * gs);
@@ -170,7 +173,8 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     }
     // however the course was laid out, a tendril cannot fold on itself: ease any bend tighter than a few times its
     // own thickness, starting with the turn it makes as it leaves the leaf tip
-    relaxBends(path, a.tipDir, 3.2 * Math.max(td.r0, td.r1) * rs);
+    // while it is short it carries straight on from the leaf tip, and only later arcs over toward where it is going
+    relaxBends(path, a.tipDir, 3.2 * Math.max(td.r0, td.r1) * rs * mix(4, 1, smoothstep(0.08, 0.5, tg)), smoothstep(0.15, 0.6, tg));
     const align = 1 - taper;
     if (p && n > 6 && align > 0) {
       // Arrive along the pitcher's own axis, so the tendril flows into its base instead of meeting it at an angle.
@@ -198,11 +202,18 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     const freeEndW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : freeTipW + 0.7;
     const endW = room && p && !resting ? Math.max(0.1, Math.min(freeEndW, roomWeight(room.pitcher))) : freeEndW;
     const coilGrip = td.coiled && !!p;
+    // A new tendril is the leaf's drawn-out point: it starts as a fine tip and thickens as it lengthens, and is never
+    // stouter than its length allows.
+    let tl = 0;
+    for (let k = 1; k < n; k++) tl += dist(path[k - 1]!, path[k]!);
+    const young = 1 - smoothstep(0.04, 0.4, tg);
+    const slim = Math.min(1, tl / (rTip * 14));
     for (let k = 1; k < n; k++) {
       const u = k / (n - 1);
       pts.push(path[k]!);
       // slender for most of its length, swelling into the base of the pitcher
-      radii.push(mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) * mix(0.25, 1, settle) : u) * rs * (1 - 0.62 * taper * smoothstep(0.78, 1, u)));
+      const full = mix(td.r0, td.r1, p ? smoothstep(0.55, 1, u) * mix(0.25, 1, settle) : u) * rs * (1 - 0.62 * taper * smoothstep(0.78, 1, u));
+      radii.push(mix(rTip, full, smoothstep(0, 0.15, u)) * (1 - 0.8 * young * u) * mix(1, slim, u));
       const w = mix(tipW, endW, u * u * (3 - 2 * u));
       sway.push(coilGrip ? w * (1 - 0.85 * Math.pow(Math.sin(Math.PI * u), 2)) : w);
       tint.push(mix(0.3, 1, smoothstep(0, 0.3, u)));
