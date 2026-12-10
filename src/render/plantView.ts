@@ -10,6 +10,7 @@ import { type MeshData, MeshBuilder } from '../geom/mesh';
 import type { PitcherAnchors } from '../geom/pitcher';
 import { THEMES } from '../geom/look';
 import { hash2 } from '../core/rng';
+import { setDetail } from '../geom/detail';
 import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit, writeLooks } from '../plantmesh/assemble';
 import { type PlantMaterials, createPlantMaterials, LookTable } from './plantMaterial';
 
@@ -247,6 +248,9 @@ export class PlantView {
     this.humid = -1;
   }
 
+  /** 0: full detail; 1: about half the triangles, for a distant view. Set by the stage from the camera's distance. */
+  detail = 0;
+
   private leafSig(leaf: LeafOrgan, t: number): { sig: string; settled: boolean } {
     const s = this.steps;
     const lp = leafPose(leaf, t);
@@ -330,8 +334,12 @@ export class PlantView {
       this.inbox = [];
     }
     const spotLeaves: [LeafOrgan, Unit][] = [];
+    setDetail(this.detail);
+    const D = this.detail > 0 ? 'b' : 'a';
     const busy = bg ? bg.busy : false;
-    const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
+    const touch = (key: string, sig0: string, settled: boolean, build: () => void): void => {
+      // the level of detail is part of what a mesh is: when it changes, every organ is built again, a few a frame
+      const sig = D + sig0;
       let u = this.units.get(key);
       if (!u) {
         u = { built: -9, sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0, asked: 0 };
@@ -348,7 +356,7 @@ export class PlantView {
             u.asked = this.frame;
             asks.push({ key, sig });
           }
-        } else if (u.sig === '' || settled || lost) {
+        } else if (u.sig === '' || (settled && u.sig[0] === D) || lost) {
           // Without a background builder: a new organ, or one that has just finished changing, is built at once. One
           // that is still growing joins the queue below, so a dozen organs growing together take turns.
           u.asked = 0;

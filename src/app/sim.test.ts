@@ -55,7 +55,7 @@ describe('simulation core', () => {
     const h = harness(7);
     for (let i = 0; i < 300; i++) h.apply(h.send({ type: 'advance', gen: 1, days: 0.1, lightDir: [0, 0.6, 0.8] }) as StateMsg);
     const leaf = h.mirror.axes[0]!.nodes.map((n) => n.leaf).filter((l) => l && l.bornAt < 25)[3]!;
-    const r = h.send({ type: 'build', gen: 1, t: 26.5, reqs: [{ key: 'L' + leaf.id, sig: 'x' }, { key: 'L99999', sig: 'y' }] }) as { results: { found: boolean; sig: string; solid: { position: Float32Array } | null }[] };
+    const r = h.send({ type: 'build', gen: 1, t: 26.5, detail: 0, reqs: [{ key: 'L' + leaf.id, sig: 'x' }, { key: 'L99999', sig: 'y' }] }) as { results: { found: boolean; sig: string; solid: { position: Float32Array } | null }[] };
     const solid = new MeshBuilder(1 << 13, 1 << 15), sheet = new MeshBuilder(1 << 11, 1 << 13);
     // (free room round the leaf only scales its sway, not its shape)
     buildLeafUnit(solid, sheet, leaf, 26.5);

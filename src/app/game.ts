@@ -115,6 +115,7 @@ export class Game {
     if (q.get('lens') === '0') this.stage.look.lens = false;
     if (q.get('reduced') === '1') this.stage.look.reduced = true;
     if (q.get('max') === '1') this.stage.look.maxQuality = true;
+    if (q.get('lod')) this.stage.diagDetail = Number(q.get('lod'));
     if (q.get('drama') === '0') this.stage.look.drama = false;
     const saved = this.demo ? null : this.load();
     let regrown = false;

@@ -179,7 +179,7 @@ class Flat {
 }
 
 /** A fern: a shuttlecock of arching fronds, each a rachis with a row of pinnae down both sides. Unit size. */
-function fernGeometry(rng: Rng, fronds: number, droop: number): THREE.BufferGeometry {
+function fernGeometry(rng: Rng, fronds: number, droop: number, N = 12): THREE.BufferGeometry {
   const f = new Flat();
   for (let k = 0; k < fronds; k++) {
     const yaw = (k / fronds) * Math.PI * 2 + rng.range(-0.3, 0.3), L = rng.range(0.75, 1.05), lift = rng.range(0.9, 1.25), dr = droop * rng.range(0.8, 1.25);
@@ -189,7 +189,6 @@ function fernGeometry(rng: Rng, fronds: number, droop: number): THREE.BufferGeom
       const out = L * (0.75 * t + 0.25 * t * t), up = L * (lift * 0.62 * t - dr * 0.75 * t * t * t - 0.12 * t * t);
       return V(cy * out, up, sy * out);
     };
-    const N = 12;
     for (let i = 1; i <= N; i++) {
       const t0 = (i - 1) / N, t1 = i / N, p0 = at(t0), p1 = at(t1);
       const w = 0.006 * (1 - t0);
@@ -508,7 +507,13 @@ void main() { gl_FragColor = vec4(mix(uHorizon, uTop, smoothstep(0.0, 0.8, norma
   const strandMat = new THREE.MeshStandardMaterial({ roughness: 1, side: THREE.DoubleSide });
   sway(strandMat, 0.16, 0.9);
   group.add(instanced(strandGeometry(), strandMat, strands));
-  fernGeos.forEach((g, i) => group.add(instanced(g, fernMat, ferns[i]!)));
+  // ferns more than a few metres out are never seen close: the same plants with half the pinnae
+  const fernFar = [fernGeometry(rng, 7, 0.55, 6), fernGeometry(rng, 9, 0.8, 6), fernGeometry(rng, 6, 0.35, 6)];
+  const farAway = (it: { m: THREE.Matrix4 }): boolean => Math.hypot(it.m.elements[12]!, it.m.elements[14]!) > 3.2;
+  fernGeos.forEach((g, i) => {
+    group.add(instanced(g, fernMat, ferns[i]!.filter((it) => !farAway(it))));
+    group.add(instanced(fernFar[i]!, fernMat, ferns[i]!.filter(farAway)));
+  });
 
   // ---------------------------------------------------------------- the shrub the plant climbs
   {

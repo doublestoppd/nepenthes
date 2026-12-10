@@ -4,6 +4,7 @@
 import { swayRoom, type SwayRoom } from '../engine/grow';
 import type { PlantState } from '../engine/types';
 import type { Vec3 } from '../core/vec';
+import { getDetail } from '../geom/detail';
 import { type BuildReq, type BuildResult, type FromSim, type Op, type ToSim, applyOp, SimCore } from './simCore';
 
 export class Sim {
@@ -104,7 +105,7 @@ export class Sim {
   build(t: number, reqs: BuildReq[], built: (r: BuildResult[]) => void): void {
     this.onBuilt = built;
     this.buildSentAt = performance.now();
-    this.send({ type: 'build', gen: this.gen, t, reqs });
+    this.send({ type: 'build', gen: this.gen, t, detail: getDetail(), reqs });
   }
 
   /** The plant as saved text, produced off the main thread. */

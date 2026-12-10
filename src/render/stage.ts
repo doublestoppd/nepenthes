@@ -418,6 +418,12 @@ export class Stage {
       this.fpsN = 0;
     }
     this.rig.update(dt);
+    // From a distance the plant is built with about half the triangles; closer than about a metre and a quarter it
+    // gets every facet back (the two thresholds are apart so that it does not flip back and forth at the border).
+    const dCam = this.rig.distance;
+    if (this.diagDetail >= 0) this.plant.detail = this.diagDetail;
+    else if (this.look.maxQuality || dCam < 1.15) this.plant.detail = 0;
+    else if (dCam > 1.45) this.plant.detail = 1;
     this.plant.update(st, viewTime, this.time);
     const u = this.plant.mats.uniforms;
     u.uWindTime.value = this.time;
@@ -487,6 +493,8 @@ export class Stage {
 
   /** set by the device measurement to see what the mist costs */
   diagNoMist = false;
+  /** tests: force the plant's level of detail (0 or 1); -1 leaves it to the camera's distance */
+  diagDetail = -1;
   private readonly samples = 4;
   /** Name of the graphics processor as the browser reports it, and whether it is a software one. */
   readonly gpu: string;

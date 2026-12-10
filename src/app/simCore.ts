@@ -6,6 +6,7 @@ import { mist as mistCare, water as waterCare } from '../engine/care';
 import type { Axis, CareState, FlowerOrgan, GrowthParams, LeafOrgan, PlantState } from '../engine/types';
 import type { Vec3 } from '../core/vec';
 import { type MeshData, MeshBuilder } from '../geom/mesh';
+import { setDetail } from '../geom/detail';
 import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit } from '../plantmesh/assemble';
 
 /** One organ to rebuild. key = 'A' + axis id, 'L' + leaf id or 'F' + flower id; sig is handed back untouched. */
@@ -34,7 +35,7 @@ export type ToSim =
   | { type: 'init'; gen: number; plant: PlantState }
   | { type: 'advance'; gen: number; days: number; lightDir: Vec3 }
   | { type: 'op'; gen: number; seq: number; op: Op }
-  | { type: 'build'; gen: number; t: number; reqs: BuildReq[] }
+  | { type: 'build'; gen: number; t: number; detail: number; reqs: BuildReq[] }
   | { type: 'save'; gen: number };
 
 /** What changed in the plant since the last report. Whole stems are sent only when something in them changed. */
@@ -115,6 +116,7 @@ export class SimCore {
       return { reply: this.report(0), transfer: [] };
     }
     if (m.type === 'save') return { reply: { type: 'saved', gen: this.gen, json: JSON.stringify(st) }, transfer: [] };
+    setDetail(m.detail);
     return this.build(st, m.t, m.reqs);
   }
 

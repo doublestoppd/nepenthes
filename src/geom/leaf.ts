@@ -1,6 +1,7 @@
 // Leaf blade: a troughed, slightly wavy lamina built round a curved midrib.
 // The midrib function is shared with the engine so placement and mesh agree exactly.
 import { type Vec3, add, addScaled, clamp01, cross, lerp3, mix, norm, rotateAxis, smoothstep } from '../core/vec';
+import { getDetail } from './detail';
 import { MeshBuilder, Part } from './mesh';
 
 /** Fixed form of one leaf. Lengths in metres, angles in radians. */
@@ -50,7 +51,8 @@ export interface Midrib {
 
 export const LEAF_SEGMENTS = 22;
 /** Lateral stations across the blade (-1..1): closer together at the midrib and the margins, where the surface turns. */
-const ACROSS = [-1, -0.9, -0.66, -0.36, -0.1, 0, 0.1, 0.36, 0.66, 0.9, 1];
+const ACROSS_FULL = [-1, -0.9, -0.66, -0.36, -0.1, 0, 0.1, 0.36, 0.66, 0.9, 1];
+const ACROSS_LOW = [-1, -0.66, -0.1, 0, 0.1, 0.66, 1];
 
 /** Sample the midrib: positions and a moving frame (direction, lateral, upper-face normal). */
 export function leafMidrib(shape: LeafShape, place: LeafPlacement, pose: LeafPose, segments = LEAF_SEGMENTS): Midrib {
@@ -146,6 +148,10 @@ export function buildLeaf(
   const open = smoothstep(0.15, 0.95, g);
   const trough = mix(1.38, shape.trough, open) + 0.55 * pose.wither;
   const start = b.nv;
+  // seen from afar: every other station along the same midrib, and fewer across
+  const low = getDetail() > 0 && segments % 2 === 0;
+  const ACROSS = low ? ACROSS_LOW : ACROSS_FULL;
+  const step = low ? 2 : 1, nv = segments / step;
   const nu = ACROSS.length - 1;
   // the blade sits a little above the midrib, which shows as a groove on top and a keel beneath
   const groove = 0.0009 + 0.012 * shape.width;
@@ -153,8 +159,9 @@ export function buildLeaf(
   for (let j = 0; j <= segments; j++) hws[j] = leafHalfWidth(shape, j / segments, pose);
   b.grid(
     nu,
-    segments,
-    (i, j) => {
+    nv,
+    (i, jj) => {
+      const j = jj * step;
       const t = j / segments;
       const sx = ACROSS[i]!;
       const as = Math.abs(sx);
@@ -180,12 +187,12 @@ export function buildLeaf(
       return [P[0] + S[0] * lat + N[0] * up, P[1] + S[1] * lat + N[1] * up, P[2] + S[2] * lat + N[2] * up];
     },
     // local.x carries the half-width, for the shader's wilting and withering curl
-    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments], local: (_i, j) => [hws[j]!, 0, 0] },
+    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, (j * step) / segments], local: (_i, j) => [hws[j * step]!, 0, 0] },
   );
   b.setOrgan(start, b.nv, organRow);
   const w = nu + 1;
-  for (let j = 0; j <= segments; j++) {
-    const t = j / segments;
+  for (let j = 0; j <= nv; j++) {
+    const t = (j * step) / segments;
     const wgt = mix(sway.base, sway.tip, Math.pow(t, 1.4));
     for (let i = 0; i <= nu; i++) {
       const k = start + j * w + i;
@@ -194,7 +201,7 @@ export function buildLeaf(
     }
   }
   // the midline keeps the exact midrib weight so the tendril joins without a gap
-  for (let j = 0; j <= segments; j++) b.setSwayFlex(start + j * w + nu / 2, mix(sway.base, sway.tip, Math.pow(j / segments, 1.4)));
+  for (let j = 0; j <= nv; j++) b.setSwayFlex(start + j * w + nu / 2, mix(sway.base, sway.tip, Math.pow((j * step) / segments, 1.4)));
   const last = segments;
   return { midrib: m, tip: m.p[last]!, tipDir: m.d[last]!, tipNormal: m.n[last]! };
 }

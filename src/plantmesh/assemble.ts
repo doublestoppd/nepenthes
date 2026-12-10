@@ -1,6 +1,7 @@
 // Turns engine state at a given time into mesh data, organ by organ.
 // Pure TypeScript: the same code can feed three.js or another engine.
 import { type Frame, type Vec3, clamp01, cross, dist, mix, norm, scale, smoothstep, sub } from '../core/vec';
+import { getDetail } from '../geom/detail';
 import { buildFlowerSpike } from '../geom/flower';
 import { buildLeaf, leafMidrib } from '../geom/leaf';
 import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LOOK_ROW_FLOATS } from '../geom/look';
@@ -102,6 +103,7 @@ const roomWeight = (room: number): number => Math.max(0, room - 0.0008) / 0.0056
 
 export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: LeafOrgan, t: number, room?: SwayRoom): LeafUnitAnchors {
   const lp = leafPose(leaf, t);
+  const low = getDetail() > 0;
   // The stem is slim at its tip and fills out over its first days; the leaf rides on its surface as it does, so a new
   // leaf sits on the young stem instead of standing off where the surface will be later.
   const nodeR0 = leaf.shape.clasp / 2.6;
@@ -251,7 +253,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // bud emerges from the tip instead of replacing it.
   const budGrow = p && drawPitcher ? pitcherPose(p, t).grow : 0;
   const solid0 = solid.nv;
-  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5 || end.fall > 0, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
+  buildTube(solid, pts, radii, { part: Part.tendril, sides: low ? 4 : 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5 || end.fall > 0, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
   // the blade, its midrib and its tendril all carry the point where the leaf joins the stem
   solid.setAnchor(solid0, solid.nv, leaf.anchor);
   if (!td || !B) return out;
@@ -272,7 +274,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       y: [fy[0] * cs + fz[0] * sn, fy[1] * cs + fz[1] * sn, fy[2] * cs + fz[2] * sn],
       z: [fz[0] * cs - fy[0] * sn, fz[1] * cs - fy[1] * sn, fz[2] * cs - fy[2] * sn],
     };
-    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, pose.grow < 0.22 ? { radial: 20, rings: 14 } : big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
+    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, low ? (pose.grow < 0.22 ? { radial: 12, rings: 9 } : big ? { radial: 22, rings: 15 } : { radial: 18, rings: 13 }) : pose.grow < 0.22 ? { radial: 20, rings: 14 } : big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
   }
   return out;
 }
@@ -341,7 +343,7 @@ export function buildAxis(solid: MeshBuilder, axis: Axis, t: number): void {
   const n = pts.length;
   // young tissue near the tip is slimmer
   const rr = radii.map((r, k) => r * mix(0.55, 1, clamp01((t - born[k]!) / 8)));
-  buildTube(solid, pts, rr, { part: Part.stem, sides: 10, organRow: axis.row, vPerMetre: 1, localX: (k) => born[k]!, localY: (k) => node[k]!, sway: (k) => stemSway(pts[k]!), cap: true });
+  buildTube(solid, pts, rr, { part: Part.stem, sides: getDetail() > 0 ? 6 : 10, organRow: axis.row, vPerMetre: 1, localX: (k) => born[k]!, localY: (k) => node[k]!, sway: (k) => stemSway(pts[k]!), cap: true });
   void n;
 }
 
