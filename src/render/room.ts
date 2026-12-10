@@ -102,9 +102,12 @@ function buildPot(): { pot: THREE.BufferGeometry; soil: THREE.BufferGeometry } {
   const pts: THREE.Vector2[] = [];
   const P = (r: number, y: number) => pts.push(new THREE.Vector2(r, y));
   // outside, bottom to rim (with a rolled lip), then down the inside to the soil
-  P(0.001, botY);
-  P(W.potBotR - 0.004, botY);
-  P(W.potBotR, botY + 0.004);
+  // the pot stands on the floor of the saucer: its wall carries on down, at the same taper, the few millimetres below
+  // the height the growth engine uses for it
+  const footY = W.shelfY + 0.008, footR = W.potBotR - ((W.potTopR - W.potBotR) / W.potH) * (botY - footY);
+  P(0.001, footY);
+  P(footR - 0.004, footY);
+  P(footR, footY + 0.004);
   P(potRadiusAt(rimY - 0.03), rimY - 0.03);
   P(W.potTopR + W.potLip - 0.002, rimY - 0.028);
   P(W.potTopR + W.potLip, rimY - 0.022);
