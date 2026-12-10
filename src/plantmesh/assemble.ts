@@ -108,6 +108,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
         for (let i = 0; i < 3; i++) q[i] = h00 * Q[i]! + h10 * len * dQ[i]! + h01 * E[i]! + h11 * len * dB[i]!;
         path[n - 1 - m + s] = q;
       }
+      // the last step runs exactly along that axis, so the tube's end ring and the pitcher's first ring lie in one plane
+      const step = (len / m) * 0.7;
+      path[n - 2] = [E[0] - dB[0] * step, E[1] - dB[1] * step, E[2] - dB[2] * step];
     }
     // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
     const endW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : tipW + 0.7;
@@ -127,11 +130,13 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, cap: !p || !B });
   if (!td || !B) return out;
   const endW = sway[sway.length - 1]!;
+  // whatever the tendril's radius is where it ends right now, the pitcher starts from exactly that
+  const endR = radii[radii.length - 1]!;
   if (p && t >= p.startAt - 0.5) {
     const pose = pitcherPose(p, t);
     const big = p.shape.height > 0.085;
     const frame: Frame = { o: B, x: p.frame.x, y: p.frame.y, z: p.frame.z };
-    out.pitcher = buildPitcher(solid, p.shape, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 });
+    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 });
   }
   return out;
 }

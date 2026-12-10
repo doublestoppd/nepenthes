@@ -140,7 +140,9 @@ export class PitcherForm {
     // centre of the bend arc, so that the axis starts at the origin
     this.centre = [0, this.Rb * Math.cos(this.phi0), shape.hip * this.Rb * Math.sin(this.phi0)];
     this.profile = shape.profile.slice();
-    this.profile[0] = shape.baseRadius / shape.height; // matches the tendril exactly (both scale together)
+    // The base is as thick as the tendril it grows from at every stage: the tendril is full size long before the
+    // pitcher is, so a young pitcher is a slight swelling on its end, not a small copy with a thin neck.
+    this.profile[0] = shape.baseRadius / this.H;
     this.tiltM = Math.tan(shape.mouthTilt) * this.profile[this.profile.length - 1]! * this.inflate;
     this.top = this.axis(1);
   }
