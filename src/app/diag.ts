@@ -12,7 +12,7 @@ export function runDiag(game: Game): void {
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99;background:rgba(10,14,12,.92);color:#dfe;font:12px/1.35 ui-monospace,Menlo,monospace;padding:10px;border-radius:10px;max-height:92vh;overflow:auto';
   const status = document.createElement('div');
-  status.textContent = 'Diagnostic starting… please leave the page open and do not touch it (about 90 seconds).';
+  status.textContent = 'Diagnostic starting… please leave the page open and do not touch it (about 2 minutes).';
   box.appendChild(status);
   document.body.appendChild(box);
 
@@ -26,16 +26,41 @@ export function runDiag(game: Game): void {
     requestAnimationFrame(onFrame);
   };
   requestAnimationFrame(onFrame);
+  // time the page's own code takes each frame, split into the plant update and the drawing calls
+  let cpuAll = 0, cpuPlant = 0, cpuDraw = 0, cpuN = 0;
+  const fr = stage.frame.bind(stage), pu = pv.update.bind(pv), dr = stage.draw.bind(stage);
+  pv.update = (...a: unknown[]): void => {
+    const t = performance.now();
+    pu(...a);
+    cpuPlant += performance.now() - t;
+  };
+  stage.draw = (): void => {
+    const t = performance.now();
+    dr();
+    cpuDraw += performance.now() - t;
+  };
+  stage.frame = (...a: unknown[]): void => {
+    const t = performance.now();
+    fr(...a);
+    cpuAll += performance.now() - t;
+    cpuN++;
+  };
+  const cpu = (): string => {
+    const n = Math.max(1, cpuN), out = `js ms/frame ${(cpuAll / n).toFixed(1)} (plant ${(cpuPlant / n).toFixed(1)}, draw calls ${(cpuDraw / n).toFixed(1)})`;
+    cpuAll = cpuPlant = cpuDraw = cpuN = 0;
+    return out;
+  };
   const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   /** frame statistics over the next `ms` */
   const sample = async (ms: number): Promise<string> => {
     frames.length = 0;
+    cpu();
     await wait(ms);
     const f = [...frames].sort((a, b) => a - b);
     if (!f.length) return 'no frames';
     const q = (p: number): number => f[Math.min(f.length - 1, Math.floor(p * f.length))]!;
     const mean = f.reduce((a, b) => a + b, 0) / f.length;
-    return `fps ${(1000 / mean).toFixed(1)}  frame ms median ${q(0.5).toFixed(1)} p95 ${q(0.95).toFixed(1)} max ${f[f.length - 1]!.toFixed(0)}  long(>50ms) ${f.filter((x) => x > 50).length}/${f.length}`;
+    return `fps ${(1000 / mean).toFixed(1)}  frame ms median ${q(0.5).toFixed(1)} p95 ${q(0.95).toFixed(1)} max ${f[f.length - 1]!.toFixed(0)}  long ${f.filter((x) => x > 50).length}/${f.length}  ${cpu()}`;
   };
 
   void (async () => {
@@ -63,7 +88,6 @@ export function runDiag(game: Game): void {
       await test('forest hidden', () => (stage.forest.group.visible = false), () => (stage.forest.group.visible = true));
       await test('plant hidden', () => (pv.group.visible = false), () => (pv.group.visible = true));
       await test('both hidden (sky only)', () => (stage.forest.group.visible = pv.group.visible = false), () => (stage.forest.group.visible = pv.group.visible = true));
-      await test('shadows off', () => (stage.key.castShadow = false), () => (stage.key.castShadow = true));
       await test('lens off', () => (stage.look = { ...stage.look, lens: false }), () => (stage.look = { ...stage.look, lens: true }));
       await test('mist off', () => (stage.diagNoMist = true), () => (stage.diagNoMist = false));
       await test('reduced quality', () => (stage.look = { ...stage.look, reduced: true }), () => (stage.look = { ...stage.look, reduced: false }));
@@ -88,19 +112,34 @@ export function runDiag(game: Game): void {
       };
       g.speedIdx = 2;
       g.playing = true;
-      for (let i = 1; i <= 40; i++) {
-        status.textContent = `Growing… ${i}/40 s`;
+      for (let i = 1; i <= 15; i++) {
+        status.textContent = `Growing… ${i}/15 s`;
         await row(i);
       }
       g.playing = false;
       log('');
       log('C. PAUSED, same columns');
-      for (let i = 1; i <= 20; i++) {
-        status.textContent = `Paused, still measuring… ${i}/20 s`;
+      for (let i = 1; i <= 5; i++) {
+        status.textContent = `Paused, still measuring… ${i}/5 s`;
         await row(i);
       }
       log('');
-      log(`D. AFTER: ${await sample(3000)}`);
+      log('D. PAUSED AFTER GROWING: what is slow, and what brings the speed back (3 s each)');
+      const merged = [pv.staticSolid, pv.staticSheet, pv.dynSolid, pv.dynSheet] as Loose[];
+      await test('paused, everything on', none, none);
+      await test('finished parts hidden', () => { merged.slice(0, 2).forEach((m) => (m.mesh.userData.w = m.mesh.visible, (m.mesh.visible = false))); }, () => { merged.slice(0, 2).forEach((m) => (m.mesh.visible = m.mesh.userData.w)); });
+      await test('growing parts hidden', () => { merged.slice(2).forEach((m) => (m.mesh.userData.w = m.mesh.visible, (m.mesh.visible = false))); }, () => { merged.slice(2).forEach((m) => (m.mesh.visible = m.mesh.userData.w)); });
+      await test('plant hidden', () => (pv.group.visible = false), () => (pv.group.visible = true));
+      await test('forest hidden', () => (stage.forest.group.visible = false), () => (stage.forest.group.visible = true));
+      await test('reduced quality', () => (stage.look = { ...stage.look, reduced: true }), () => (stage.look = { ...stage.look, reduced: false }));
+      log('-- resets, each kept, in order:');
+      await test('1 repack finished parts', () => (pv.staticFull = true), none);
+      await test('2 new buffers, finished', () => { merged.slice(0, 2).forEach((m) => (m.vcap = m.icap = 0)); pv.staticFull = true; }, none);
+      await test('3 new buffers, all + rebuild', () => { merged.forEach((m) => (m.vcap = m.icap = 0)); pv.reset(); }, none);
+      await test('4 new picture buffer', () => { stage.rt?.dispose(); stage.rt = null; }, none);
+      await test('5 new shadow map', () => { stage.key.shadow.map?.dispose(); stage.key.shadow.map = null; }, none);
+      await test('6 look table re-sent', () => { pv.lookT = -1e9; }, none);
+      log(`final: ${await sample(3000)}`);
       const mem = (performance as Loose).memory;
       if (mem) log(`js heap ${(mem.usedJSHeapSize / 1048576).toFixed(0)} MB`);
     } catch (e) {
