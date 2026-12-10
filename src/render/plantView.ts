@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { axisTip, flowerPose, leafPose, pitcherPose, tendrilGrow } from '../engine/timeline';
 import type { Axis, LeafOrgan, PitcherOrgan, PlantState } from '../engine/types';
+import { type SwayRoom, swayRoom } from '../engine/grow';
 import { type MeshData, MeshBuilder } from '../geom/mesh';
 import type { PitcherAnchors } from '../geom/pitcher';
 import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit, writeLooks } from '../plantmesh/assemble';
@@ -119,6 +120,9 @@ export class PlantView {
   private staticKey = '';
   private lookT = -1e9;
   private plantRef: PlantState | null = null;
+  /** free space round each leaf and pitcher, re-measured whenever the plant gains an organ */
+  private rooms = new Map<number, SwayRoom>();
+  private roomsKey = -1;
   /** quantisation of growth values; coarser while replaying fast */
   steps = 500;
   stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0 };
@@ -134,6 +138,7 @@ export class PlantView {
 
   /** Forget everything (new plant or reload). */
   reset(): void {
+    this.roomsKey = -1;
     this.units.clear();
     this.spots.clear();
     this.staticKey = '';
@@ -154,7 +159,8 @@ export class PlantView {
       pSettled = shown && pp.grow >= 1 && pp.lidOpen >= 1 && (pp.wither <= 0 || pp.wither >= 1);
     }
     const settled = lp.grow >= 1 && tg >= 1 && pSettled && (lp.wither <= 0 || lp.wither >= 1);
-    return { sig: `${q(lp.grow, s)},${q(tg, s)},${q(lp.wither, s >> 1)}|${ps}`, settled };
+    const rm = this.rooms.get(leaf.id);
+    return { sig: `${q(lp.grow, s)},${q(tg, s)},${q(lp.wither, s >> 1)}|${ps}|${rm ? q(rm.leaf, 250) + ',' + q(rm.pitcher, 250) : ''}`, settled };
   }
 
   private axisSig(axis: Axis, t: number): { sig: string; settled: boolean } {
@@ -172,6 +178,10 @@ export class PlantView {
       this.reset();
     }
     this.frame++;
+    if (st.nextId !== this.roomsKey) {
+      this.roomsKey = st.nextId;
+      this.rooms = swayRoom(st);
+    }
     let rebuilt = 0, dynDirty = false, membershipChanged = false;
     this.spots.clear();
     const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
@@ -209,7 +219,7 @@ export class PlantView {
         const l = this.leafSig(leaf, t);
         const key = 'L' + leaf.id;
         touch(key, l.sig, l.settled, () => {
-          this.units.get(key)!.an = buildLeafUnit(this.solidB, this.sheetB, leaf, t);
+          this.units.get(key)!.an = buildLeafUnit(this.solidB, this.sheetB, leaf, t, this.rooms.get(leaf.id));
         });
         const an = this.units.get(key)!.an;
         const p = leaf.tendril?.pitcher;

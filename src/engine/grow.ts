@@ -15,7 +15,7 @@ import { makeGenome, pitcherName } from './genome';
 import { makePitcherLook, makePitcherShape } from './pitcherGen';
 import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
 import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
-import { type Capsule, WORLD, archY, restingSurface, solidPenetration, trellisBars } from './world';
+import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, trellisBars } from './world';
 
 const FULL = { grow: 1, wither: 0 };
 const BARS: Capsule[] = trellisBars();
@@ -94,7 +94,7 @@ function stemRadius(axis: Axis, k: number): number {
 /** Rebuild the collision set from the saved state (stems, live leaves, pitchers, trellis). */
 export function buildColliders(st: PlantState): Colliders {
   const col = new Colliders();
-  for (const b of BARS) col.caps.push(b);
+  for (const b of BARS) col.add(b.a, b.b, b.r, b.tag, CapKind.bar);
   for (const axis of st.axes) {
     for (let k = 1; k < axis.nodes.length; k++) col.add(axis.nodes[k - 1]!.pos, axis.nodes[k]!.pos, axis.nodes[k]!.radius, axis.id);
     for (const n of axis.nodes) if (n.leaf && n.leaf.shedAt > st.time) addLeafColliders(col, n.leaf);
@@ -106,14 +106,32 @@ function leafPlacement(l: LeafOrgan): LeafPlacement {
   return { anchor: l.anchor, dir: l.dir, side: l.side, stemDir: l.stemDir };
 }
 
-function addLeafColliders(col: Colliders, leaf: LeafOrgan): void {
-  const m = leafMidrib(leaf.shape, leafPlacement(leaf), FULL, 8);
-  for (let j = 0; j < 8; j++) {
-    const hw = leafHalfWidth(leaf.shape, (j + 0.5) / 8, FULL);
-    col.add(m.p[j]!, m.p[j + 1]!, Math.max(0.003, hw * 0.4), leafTag(leaf.id));
+/** Stations across the blade, as fractions of its half width: together their capsules cover the whole sheet. */
+const BLADE_LANES = [0, -0.42, 0.42, -0.82, 0.82];
+const BLADE_SEGS = 8;
+
+/** A blade as rows of thin capsules side by side: [a, b, radius, segment index]. */
+function bladeCapsules(shape: LeafShape, place: LeafPlacement): [Vec3, Vec3, number, number][] {
+  const m = leafMidrib(shape, place, FULL, BLADE_SEGS);
+  const out: [Vec3, Vec3, number, number][] = [];
+  for (let j = 0; j < BLADE_SEGS; j++) {
+    const h0 = leafHalfWidth(shape, j / BLADE_SEGS, FULL), h1 = leafHalfWidth(shape, (j + 1) / BLADE_SEGS, FULL);
+    const r = Math.max(0.0025, (h0 + h1) * 0.5 * 0.21);
+    for (const x of BLADE_LANES) {
+      if (x !== 0 && Math.max(h0, h1) < 0.006) continue;
+      out.push([addScaled(m.p[j]!, m.s[j]!, h0 * x), addScaled(m.p[j + 1]!, m.s[j + 1]!, h1 * x), r, j]);
+    }
   }
-  const p = leaf.tendril?.pitcher;
-  if (p) addPitcherColliders(col, p, leafTag(leaf.id));
+  return out;
+}
+
+function addLeafColliders(col: Colliders, leaf: LeafOrgan): void {
+  const tag = leafTag(leaf.id);
+  for (const [a, b, r] of bladeCapsules(leaf.shape, leafPlacement(leaf))) col.add(a, b, r, tag, CapKind.leaf);
+  const td = leaf.tendril;
+  if (!td) return;
+  for (let i = 0; i + 1 < td.pts.length; i++) col.add(td.pts[i]!, td.pts[i + 1]!, td.r1, tag, CapKind.tendril);
+  if (td.pitcher) addPitcherColliders(col, td.pitcher, tag);
 }
 
 /** Spheres along the body axis, world space. */
@@ -125,7 +143,51 @@ export function pitcherSpheres(shape: PitcherShape, frame: Frame): { c: Vec3; r:
 }
 function addPitcherColliders(col: Colliders, p: PitcherOrgan, tag: number): void {
   const s = pitcherSpheres(p.shape, p.frame);
-  for (let i = 0; i + 1 < s.length; i++) col.add(s[i]!.c, s[i + 1]!.c, Math.max(s[i]!.r, s[i + 1]!.r), tag);
+  for (let i = 0; i + 1 < s.length; i++) col.add(s[i]!.c, s[i + 1]!.c, Math.max(s[i]!.r, s[i + 1]!.r), tag, CapKind.pitcher);
+}
+
+export interface SwayRoom {
+  /** free space round the outer part of the blade, metres */
+  leaf: number;
+  /** free space round the pitcher, metres */
+  pitcher: number;
+}
+export const SWAY_ROOM_MAX = 0.03;
+
+function solidRoom(p: Vec3, r: number): number {
+  for (let x = 0; x < SWAY_ROOM_MAX; x += 0.003) if (solidPenetration(p, r + x + 0.003) > 0) return x;
+  return SWAY_ROOM_MAX;
+}
+
+/**
+ * How far each leaf and pitcher can move before it touches something solid: the trellis, a stem, a pitcher, the pot.
+ * The renderer limits each organ's sway to this, so parts that grew close together do not swing through each other.
+ * Keyed by leaf id. A view of the plant as it stands; nothing is stored.
+ */
+export function swayRoom(st: PlantState): Map<number, SwayRoom> {
+  const col = buildColliders(st);
+  const out = new Map<number, SwayRoom>();
+  for (const leaf of allLeaves(st)) {
+    if (leaf.shedAt <= st.time) continue;
+    const tag = leafTag(leaf.id);
+    let lr = SWAY_ROOM_MAX;
+    for (const [a, b, r, j] of bladeCapsules(leaf.shape, leafPlacement(leaf))) {
+      if (j < 3) continue;
+      lr = Math.min(lr, col.clearance(a, b, r, (t, kd) => t === tag || kd === CapKind.leaf || kd === CapKind.tendril, lr));
+      if (j === BLADE_SEGS - 1) lr = Math.min(lr, solidRoom(b, r));
+    }
+    let pr = SWAY_ROOM_MAX;
+    const p = leaf.tendril?.pitcher;
+    if (p) {
+      const sph = pitcherSpheres(p.shape, p.frame);
+      for (let i = 0; i + 1 < sph.length; i++) {
+        const rr = Math.max(sph[i]!.r, sph[i + 1]!.r);
+        pr = Math.min(pr, col.clearance(sph[i]!.c, sph[i + 1]!.c, rr, (t, kd) => t === tag || kd === CapKind.tendril, pr), solidRoom(sph[i]!.c, sph[i]!.r));
+      }
+    }
+    out.set(leaf.id, { leaf: lr, pitcher: pr });
+  }
+  return out;
 }
 
 function distToTrellis(p: Vec3): number {
@@ -173,7 +235,7 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
     }
     s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.trellisHalfW - 0.015));
     s -= 6 * Math.max(0, e[2] - 0.12);
-    const pen = col.penetration(prev.pos, e, r, (tag) => tag === axis.id || tag >= 100, 0.002);
+      const pen = col.penetration(prev.pos, e, r, (tag, kd) => tag === axis.id || kd === CapKind.leaf || kd === CapKind.tendril, 0.002);
     if (pen > 0) s -= 40 + 2000 * pen;
     s -= 300 * solidPenetration(e, r + 0.002);
     if (s > bestScore) {
@@ -228,28 +290,52 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
   };
   const az0 = axis.phase0 + k * g.divergence;
   const el0 = mix(0.42, 0.6, climb) + rng.range(-0.1, 0.1);
-  let best: LeafPlacement | null = null, bestScore = -1e9;
+  let best: LeafPlacement | null = null, bestScore = -1e9, bestClear = false;
   const tag = leafTag(id);
-  for (const daz of [0, 0.3, -0.3, 0.6, -0.6, 0.95, -0.95, 1.35, -1.35]) {
-    for (const del of [0, 0.2, -0.2]) {
-      const radial = norm(rotateAxis(axis.ref, stemDir, az0 + daz));
-      const el = el0 + del;
-      const dir = norm([radial[0] * Math.cos(el) + stemDir[0] * Math.sin(el), radial[1] * Math.cos(el) + stemDir[1] * Math.sin(el), radial[2] * Math.cos(el) + stemDir[2] * Math.sin(el)]);
-      const place: LeafPlacement = { anchor: addScaled(node.pos, radial, node.radius * 0.7), dir, side: norm(cross(stemDir, radial)), stemDir };
-      const m = leafMidrib(shape, place, FULL, 8);
-      let s = -1.2 * Math.abs(daz) - 0.8 * Math.abs(del) + 0.35 * P.lightPull * dot(dir, env.lightDir);
-      for (let j = 0; j < 8; j++) {
-        const a = m.p[j]!, b = m.p[j + 1]!;
-        const hw = leafHalfWidth(shape, (j + 0.5) / 8, FULL);
-        const hard = col.penetration(a, b, 0.004, (t) => t >= 100 || (t === axis.id && j < 2), 0.001);
-        if (hard > 0) s -= 30 + 800 * hard;
-        s -= 60 * col.crowding(a, b, Math.max(0.003, hw * 0.4), (t) => t < 100 || t === tag, 0);
-        s -= 400 * solidPenetration(b, 0.006);
+  // Try the leaf's natural position first, then swing and tilt it further afield, and if it still cuts through
+  // something, grow a smaller leaf: a crowded leaf in life stays small or turns aside, it does not pass through.
+  const NEAR_AZ = [0, 0.3, -0.3, 0.6, -0.6, 0.95, -0.95, 1.35, -1.35], FAR_AZ = [1.8, -1.8, 2.3, -2.3];
+  const fullLength = shape.length, fullWidth = shape.width;
+  search: for (const sc of [1, 0.8, 0.62]) {
+    shape.length = fullLength * sc;
+    shape.width = fullWidth * sc;
+    for (const pass of [0, 1]) {
+      for (const daz of pass === 0 ? NEAR_AZ : NEAR_AZ.concat(FAR_AZ)) {
+        for (const del of pass === 0 ? [0, 0.2, -0.2] : [0.42, -0.42, 0.65]) {
+          const radial = norm(rotateAxis(axis.ref, stemDir, az0 + daz));
+          const el = el0 + del;
+          const dir = norm([radial[0] * Math.cos(el) + stemDir[0] * Math.sin(el), radial[1] * Math.cos(el) + stemDir[1] * Math.sin(el), radial[2] * Math.cos(el) + stemDir[2] * Math.sin(el)]);
+          const place: LeafPlacement = { anchor: addScaled(node.pos, radial, node.radius * 0.7), dir, side: norm(cross(stemDir, radial)), stemDir };
+          let s = -1.2 * Math.abs(daz) - 0.8 * Math.abs(del) + 0.35 * P.lightPull * dot(dir, env.lightDir) - 6 * (1 - sc);
+          let clear = true;
+          for (const [a, b, r, j] of bladeCapsules(shape, place)) {
+            // solid things: pitchers, stems and the trellis. The blade leaves its own stem, so its first stretch is exempt.
+            const hard = col.penetration(a, b, r, (t, kd) => kd === CapKind.leaf || kd === CapKind.tendril || (t === axis.id && j < 2), 0.0015);
+            if (hard > 0) {
+              s -= 30 + 800 * hard;
+              clear = false;
+            }
+            // other blades and tendrils give way a little, so they only count against the position
+            s -= 60 * col.crowding(a, b, r, (t, kd) => (kd !== CapKind.leaf && kd !== CapKind.tendril) || t === tag, 0);
+            const sp = solidPenetration(b, r + 0.002);
+            if (sp > 0) {
+              s -= 400 * sp;
+              if (sp > 0.003) clear = false;
+            }
+          }
+          if (s > bestScore) {
+            bestScore = s;
+            best = place;
+            bestClear = clear;
+          }
+        }
       }
-      if (s > bestScore) {
-        bestScore = s;
-        best = place;
-      }
+      if (bestClear) break search;
+    }
+    // nothing clear at this size: forget the compromise and try smaller
+    if (sc > 0.62) {
+      best = null;
+      bestScore = -1e9;
     }
   }
   const place = best!;
@@ -286,6 +372,61 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
 
 // ---------------------------------------------------------------- tendril + pitcher
 
+/**
+ * Ease a tendril's course out of whatever it passes through: other organs, the trellis, the soil and the pot, and the
+ * body of its own pitcher. The two ends stay put, and a coil stays wrapped round its bar.
+ */
+function clearTendril(pts: Vec3[], r: number, col: Colliders, ownPitcher: { c: Vec3; r: number }[], coil: [number, number] | null, freeEnd = false): void {
+  const n = pts.length;
+  const last = freeEnd ? n : n - 1;
+  const held = (k: number): boolean => !!coil && k >= coil[0] && k <= coil[1];
+  // the push that would clear a point on the course, near control point k
+  const pushAt = (q: Vec3, k: number): Vec3 => {
+    const push: Vec3 = [0, 0, 0];
+    // near its two ends it is among its own leaf and pitcher, which are not obstacles
+    const o = col.pushOut(q, r, (_t, kd) => kd === CapKind.leaf && k < 2, 0.0015);
+    if (o) { push[0] += o[0]; push[1] += o[1]; push[2] += o[2]; }
+    if (k < n - 2 && ownPitcher.length) {
+      for (const sp of ownPitcher) {
+        const dx = q[0] - sp.c[0], dy = q[1] - sp.c[1], dz = q[2] - sp.c[2];
+        const d = Math.hypot(dx, dy, dz), need = sp.r + r + 0.001;
+        if (d < need && d > 1e-6) { push[0] += (dx / d) * (need - d); push[1] += (dy / d) * (need - d); push[2] += (dz / d) * (need - d); }
+      }
+    }
+    // out of the soil, the shelf or the pot wall: straight up is always a way out
+    for (let i = 0; i < 4; i++) {
+      const sink = solidPenetration([q[0] + push[0], q[1] + push[1], q[2] + push[2]], r + 0.0015);
+      if (sink <= 0) break;
+      push[1] += sink;
+    }
+    return push;
+  };
+  const midOf = (a: Vec3, b: Vec3): Vec3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+  for (let it = 0; it < 30; it++) {
+    if (it > 0) {
+      // keep the line fair where it was pushed about
+      for (let k = 1; k < n - 1; k++) {
+        const q = pts[k]!, a = pts[k - 1]!, b = pts[k + 1]!;
+        if (held(k)) continue;
+        pts[k] = [mix(q[0], (a[0] + b[0]) / 2, 0.2), mix(q[1], (a[1] + b[1]) / 2, 0.2), mix(q[2], (a[2] + b[2]) / 2, 0.2)];
+      }
+    }
+    let moved = false;
+    for (let k = 1; k < last; k++) {
+      const q = pts[k]!;
+      if (held(k)) continue;
+      // the stretches either side matter as much as the point itself
+      const p0 = pushAt(q, k), p1 = pushAt(midOf(pts[k - 1]!, q), k), p2 = k + 1 < n ? pushAt(midOf(q, pts[k + 1]!), k) : p0;
+      const push: Vec3 = [p0[0] + 0.6 * (p1[0] + p2[0]), p0[1] + 0.6 * (p1[1] + p2[1]), p0[2] + 0.6 * (p1[2] + p2[2])];
+      if (Math.hypot(push[0], push[1], push[2]) > 1e-5) {
+        moved = true;
+        pts[k] = [q[0] + push[0], q[1] + push[1], q[2] + push[2]];
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 function yawFrame(o: Vec3, f: Vec3): Frame {
   return { o, x: [f[2], 0, -f[0]], y: [0, 1, 0], z: [f[0], 0, f[2]] };
 }
@@ -308,6 +449,9 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     for (const sc of [1, 0.8, 0.64]) {
       const shape = makePitcherShape(subRng(st.seed, pid, 77), g.traits, { upper, upperness: climb, height: H0 * sc, tendrilRadius: r1 });
       const local = pitcherSpheres(shape, { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
+      // its own leaf is not among the colliders yet
+      const own = new Colliders();
+      for (const [a, b, r] of bladeCapsules(leaf.shape, leafPlacement(leaf))) own.add(a, b, r, 0, CapKind.leaf);
       const rmax = Math.max(...local.map((s) => s.r));
       let bestScore = -1e9;
       for (let c = 0; c < 56; c++) {
@@ -333,6 +477,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
           by = T[1] - Lt * rng.range(0.3, 0.85);
         }
         const B: Vec3 = [bx, by, bz];
+        if (solidPenetration(B, r1) > 0.002) continue;
         const D = dist(T, B);
         if (D > Lt * (rest ? 2.4 : 0.94) || D < Lt * 0.18) continue;
         if (B[1] > T[1] - shape.height * 0.25) continue; // must hang below the leaf tip
@@ -344,7 +489,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
           if (solidPenetration(s.c, s.r * 0.92) > 0.0025) bad = true;
           if (i + 1 < sph.length) {
             const rr = Math.max(s.r, sph[i + 1]!.r);
-            if (col.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.003) > 0) bad = true;
+            if (col.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.003) > 0 || own.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.002) > 0) bad = true;
             else crowd += col.crowding(s.c, sph[i + 1]!.c, rr, () => false, 0.02);
           }
         }
@@ -366,6 +511,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     const end = add(T, add(scale(dT, Lt * 0.25), [0, -Lt * 0.35, 0]));
     const pts: Vec3[] = [];
     for (let i = 0; i <= 8; i++) pts.push(bezier(T, addScaled(T, dT, Lt * 0.2), add(end, [0, Lt * 0.12, 0]), end, i / 8));
+    clearTendril(pts, r0, col, [], null, true);
     return { pts, r0, r1: r0 * 0.6, coiled: false, pitcher: null };
   }
 
@@ -376,6 +522,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   const slack = Math.max(0, chosen.len - D);
   let pts: Vec3[] = [];
   let coiled = false;
+  let coilAt: [number, number] | null = null;
 
   // an upper tendril coils round a trellis bar if one is within reach
   let bar: Capsule | null = null, Q: Vec3 = [0, 0, 0];
@@ -410,6 +557,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     const t0 = norm(sub(helix[1]!, h0)), t1 = norm(sub(h1, helix[helix.length - 2]!));
     const d0 = dist(T, h0), d1 = dist(h1, B);
     for (let i = 0; i < 6; i++) pts.push(bezier(T, addScaled(T, dT, d0 * 0.4), addScaled(h0, t0, -d0 * 0.35), h0, i / 6));
+    coilAt = [pts.length, pts.length + helix.length - 1];
     pts = pts.concat(helix);
     for (let i = 1; i <= 8; i++) pts.push(bezier(h1, addScaled(h1, t1, d1 * 0.35), add(addScaled(B, e, -d1 * 0.4), [0, -slack * 0.3, 0]), B, i / 8));
     coiled = true;
@@ -437,6 +585,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   }
   pts[0] = [T[0], T[1], T[2]];
   pts[pts.length - 1] = [B[0], B[1], B[2]];
+  clearTendril(pts, r1, col, pitcherSpheres(shape, frame), coilAt);
 
   const prng = subRng(st.seed, pid, 78);
   const look = makePitcherLook(prng, g.palette, g.traits, { upper, upperness: climb, height: shape.height, tendrilRadius: r1 });

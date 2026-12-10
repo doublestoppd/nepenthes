@@ -34,7 +34,10 @@ export interface Capsule {
   r: number;
   /** owner tag, so an organ can ignore its own parts */
   tag: number;
+  /** what it is a part of */
+  kind?: CapKind;
 }
+export const enum CapKind { stem = 0, bar = 1, leaf = 2, pitcher = 3, tendril = 4 }
 
 /** Height of the trellis arch at horizontal position x. */
 export function archY(x: number): number {
@@ -48,13 +51,13 @@ export const TRELLIS_TAG = -2;
 export function trellisBars(): Capsule[] {
   const W = WORLD, z = W.trellisZ, out: Capsule[] = [];
   const xs = [-1, -0.5, 0, 0.5, 1].map((u) => u * W.trellisHalfW);
-  for (const x of xs) out.push({ a: [x, W.shelfY, z], b: [x, archY(x), z], r: W.barR, tag: TRELLIS_TAG });
-  for (const y of [0.13, 0.37, 0.61]) out.push({ a: [-W.trellisHalfW, y, z], b: [W.trellisHalfW, y, z], r: W.barR * 0.85, tag: TRELLIS_TAG });
-  out.push({ a: [-W.trellisHalfW, W.trellisSpringY, z], b: [W.trellisHalfW, W.trellisSpringY, z], r: W.barR * 0.85, tag: TRELLIS_TAG });
+  for (const x of xs) out.push({ a: [x, W.shelfY, z], b: [x, archY(x), z], r: W.barR, tag: TRELLIS_TAG, kind: CapKind.bar });
+  for (const y of [0.13, 0.37, 0.61]) out.push({ a: [-W.trellisHalfW, y, z], b: [W.trellisHalfW, y, z], r: W.barR * 0.85, tag: TRELLIS_TAG, kind: CapKind.bar });
+  out.push({ a: [-W.trellisHalfW, W.trellisSpringY, z], b: [W.trellisHalfW, W.trellisSpringY, z], r: W.barR * 0.85, tag: TRELLIS_TAG, kind: CapKind.bar });
   const n = 14;
   for (let i = 0; i < n; i++) {
     const x0 = W.trellisHalfW * Math.cos(Math.PI * (i / n)), x1 = W.trellisHalfW * Math.cos(Math.PI * ((i + 1) / n));
-    out.push({ a: [x0, archY(x0), z], b: [x1, archY(x1), z], r: W.barR, tag: TRELLIS_TAG });
+    out.push({ a: [x0, archY(x0), z], b: [x1, archY(x1), z], r: W.barR, tag: TRELLIS_TAG, kind: CapKind.bar });
   }
   return out;
 }

@@ -9,6 +9,7 @@ import { type PitcherAnchors, PitcherForm, buildPitcher } from '../geom/pitcher'
 import { buildTube, smoothPath } from '../geom/tube';
 import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
 import type { Axis, FlowerOrgan, LeafOrgan, PlantState } from '../engine/types';
+import type { SwayRoom } from '../engine/grow';
 
 /** Sway weight of the stem at a point: low near the soil, a little more up the vine. */
 export function stemSway(pos: Vec3): number {
@@ -94,10 +95,15 @@ function relaxBends(path: Vec3[], dir0: Vec3, rMin: number): void {
   }
 }
 
-export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: LeafOrgan, t: number): LeafUnitAnchors {
+/** Sway weight at which an organ's swing just uses up the free space round it (wind at its strongest setting). */
+const roomWeight = (room: number): number => Math.max(0, room - 0.0008) / 0.0056;
+
+export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: LeafOrgan, t: number, room?: SwayRoom): LeafUnitAnchors {
   const lp = leafPose(leaf, t);
   const base = stemSway(leaf.anchor);
-  const tipW = base + 0.5 + 2.2 * (leaf.shape.length / 0.2) * mix(0.3, 1, lp.grow);
+  // a leaf with something solid close by moves only as far as the gap allows; it never stops altogether
+  const freeTipW = base + 0.5 + 2.2 * (leaf.shape.length / 0.2) * mix(0.3, 1, lp.grow);
+  const tipW = room ? Math.max(base + 0.12, Math.min(freeTipW, roomWeight(room.leaf))) : freeTipW;
   const a = buildLeaf(sheet, leaf.shape, { anchor: leaf.anchor, dir: leaf.dir, side: leaf.side, stemDir: leaf.stemDir }, lp, leaf.row, { base, tip: tipW });
   const td = leaf.tendril;
   const out: LeafUnitAnchors = { leafTip: a.tip, pitcherBase: null, pitcher: null };
@@ -188,7 +194,8 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       if (align >= 1) path[n - 2] = [E[0] - dB[0] * step, E[1] - dB[1] * step, E[2] - dB[2] * step];
     }
     // sway: from the leaf tip's weight toward the pitcher's. A coil gripping a bar barely moves.
-    const endW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : tipW + 0.7;
+    const freeEndW = !p ? tipW + 0.8 : resting ? 0.06 : td.coiled ? 0.35 : freeTipW + 0.7;
+    const endW = room && p && !resting ? Math.max(0.1, Math.min(freeEndW, roomWeight(room.pitcher))) : freeEndW;
     const coilGrip = td.coiled && !!p;
     for (let k = 1; k < n; k++) {
       const u = k / (n - 1);
@@ -211,7 +218,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
     const pose = pitcherPose(p, t);
     const big = p.shape.height > 0.085;
     const frame: Frame = { o: B, x: p.frame.x, y: p.frame.y, z: p.frame.z };
-    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 });
+    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
   }
   return out;
 }
