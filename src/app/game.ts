@@ -16,12 +16,6 @@ const SAVE_KEY = 'nepenthes.save.v1';
 /** Plant days per real second. At 1x a day lasts 40 s, so a full watering lasts about five minutes. */
 export const SPEEDS = [0.025, 0.1, 0.5];
 export const SPEED_LABELS = ['1×', '4×', '20×'];
-/**
- * Real seconds the growth engine is kept ahead of what is shown. The engine runs in the background and reports back a
- * frame or more later; the picture follows its own steady clock a little behind, so a late report never shows.
- */
-const LEAD_S = 0.12;
-
 export interface SelectedInfo {
   id: number;
   name: string;
@@ -212,7 +206,7 @@ export class Game {
     const rate = SPEEDS[this.speedIdx]!;
     if (this.playing && this.replayT === null) {
       const [x, y, z] = this.stage.growLightDir();
-      this.sim.advanceTo(this.clock + (dt + LEAD_S) * rate, [x, y, z]);
+      this.sim.advanceTo(this.clock + (dt + this.sim.lead) * rate, [x, y, z]);
     }
     if (this.playing || this.clock < this.plant.time) this.clock = Math.min(this.plant.time, this.clock + dt * rate);
     // (the engine is never meant to be far ahead; if it is, show where it has got to rather than creep after it)

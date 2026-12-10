@@ -13,7 +13,7 @@ const { chromium } = require('playwright');
   await p.waitForTimeout(12000);
   console.log('grown   ', JSON.stringify(await S()));
   // jump ahead by growing in the worker directly, to get pitchers to feed
-  await p.evaluate(() => { const g = window.game; g.setCarefree(true); for (let i = 0; i < 45; i++) g.sim.advanceTo(g.plant.time + g.sim.inFlight + 1, [0, 0.6, 0.8]); });
+  await p.evaluate(() => { const g = window.game; g.setCarefree(true); const target = g.plant.time + 45, t = setInterval(() => { if (g.plant.time > target - 0.5) clearInterval(t); else g.sim.advanceTo(target, [0, 0.6, 0.8]); }, 1); });
   await p.waitForFunction(() => window.game.plant.time > 44, null, { timeout: 60000 });
   await p.waitForTimeout(3000);
   console.log('day 45  ', JSON.stringify(await S()));

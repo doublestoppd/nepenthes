@@ -45,6 +45,8 @@ export interface BuiltUnit {
 export interface BackgroundBuilder {
   /** changes on every new plant */
   readonly gen: number;
+  /** true while a request for meshes is unanswered: the view then holds back further requests */
+  readonly busy: boolean;
   /** false when the builder has had to fall back to the main thread: the view then builds for itself, within its budget */
   readonly threaded: boolean;
   readonly rooms: Map<number, SwayRoom>;
@@ -328,6 +330,7 @@ export class PlantView {
       this.inbox = [];
     }
     const spotLeaves: [LeafOrgan, Unit][] = [];
+    const busy = bg ? bg.busy : false;
     const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
       let u = this.units.get(key);
       if (!u) {
@@ -340,7 +343,8 @@ export class PlantView {
         // (an answer that has not come after a second and a half is taken as lost, and the organ is built here)
         const lost = u.asked > 0 && this.frame - u.asked > 90;
         if (bg && !lost) {
-          if (!u.asked) {
+          // (one request at a time: while the builder is busy the organ waits and is asked for with the next batch)
+          if (!u.asked && !busy) {
             u.asked = this.frame;
             asks.push({ key, sig });
           }
