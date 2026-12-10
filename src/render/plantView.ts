@@ -141,7 +141,9 @@ export class PlantView {
     this.roomsKey = -1;
     this.units.clear();
     this.spots.clear();
-    this.staticKey = '';
+    // not a key any set of units can produce, so the merged meshes of the previous plant are always replaced,
+    // even when the new plant has nothing settled yet
+    this.staticKey = '?';
     this.lastStaticAt = -1e9;
     this.lookT = -1e9;
   }
