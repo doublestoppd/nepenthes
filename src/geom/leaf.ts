@@ -149,6 +149,8 @@ export function buildLeaf(
   const nu = ACROSS.length - 1;
   // the blade sits a little above the midrib, which shows as a groove on top and a keel beneath
   const groove = 0.0009 + 0.012 * shape.width;
+  const hws = new Float64Array(segments + 1);
+  for (let j = 0; j <= segments; j++) hws[j] = leafHalfWidth(shape, j / segments, pose);
   b.grid(
     nu,
     segments,
@@ -156,7 +158,7 @@ export function buildLeaf(
       const t = j / segments;
       const sx = ACROSS[i]!;
       const as = Math.abs(sx);
-      const hw = leafHalfWidth(shape, t, pose);
+      const hw = hws[j]!;
       const P = m.p[j]!, S = m.s[j]!, N = m.n[j]!;
       // each half lifts by the trough angle; flatter toward the margin
       // a V at the midrib that opens out toward the margin
@@ -178,7 +180,7 @@ export function buildLeaf(
       return [P[0] + S[0] * lat + N[0] * up, P[1] + S[1] * lat + N[1] * up, P[2] + S[2] * lat + N[2] * up];
     },
     // local.x carries the half-width, for the shader's wilting and withering curl
-    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments], local: (_i, j) => [leafHalfWidth(shape, j / segments, pose), 0, 0] },
+    { part: Part.leaf, uv: (i, j) => [(ACROSS[i]! + 1) / 2, j / segments], local: (_i, j) => [hws[j]!, 0, 0] },
   );
   b.setOrgan(start, b.nv, organRow);
   const w = nu + 1;

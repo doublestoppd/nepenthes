@@ -72,9 +72,18 @@ vec3 windField(vec3 p, float t) {
 }
 `;
 const VERT_BEGIN = /* glsl */ `
+float lookA = aMeta.y > 0.5 && aMeta.y < 9.5 ? texelFetch(uLook, ivec2(5, int(aMeta.x + 0.5)), 0).x : 0.0;
+if (lookA > 1.0) {
+  // A dead organ that has let go shrivels away to nothing: a pitcher into its own base, a leaf and its tendril back to
+  // the node. Doing this here, not by discarding pixels, keeps every plant pixel opaque, which is what lets a phone's
+  // GPU skip the hidden ones.
+  float gone = clamp(lookA - 1.0, 0.0, 1.0);
+  vec3 to = aMeta.y < 2.5 ? texelFetch(uLook, ivec2(6, int(aMeta.x + 0.5)), 0).xyz : aSwayPos;
+  transformed = mix(transformed, to, gone * gone * (3.0 - 2.0 * gone));
+}
 if (aMeta.y > 1.5 && aMeta.y < 2.5) {
   // a thirsty leaf lets its margins hang; a dying one rolls them right under. The midrib stays put, so every joint holds.
-  float sen = clamp(texelFetch(uLook, ivec2(5, int(aMeta.x + 0.5)), 0).x, 0.0, 1.0);
+  float sen = clamp(lookA, 0.0, 1.0);
   float as = abs(uv.x * 2.0 - 1.0);
   float curl = uDry * 0.55 + sen * 0.9;
   float ripple = 1.0 + 0.25 * sin(uv.y * 17.0 + aMeta.x) * sen;
@@ -211,9 +220,7 @@ void plantSurface() {
   int row = int(vMeta.x + 0.5);
   float part = floor(vMeta.y + 0.5);
   vec4 t0 = lookTexel(0, row), t1 = lookTexel(1, row), t5 = lookTexel(5, row);
-  // the same float runs on past 1 to fade a dead organ out, as a screen-door dissolve so it needs no blending
-  float fadeOut = clamp(t5.x - 1.0, 0.0, 1.0);
-  if (fadeOut > 0.0 && h12(floor(gl_FragCoord.xy)) < fadeOut * 1.02) discard;
+  // (the same float runs on past 1 as a dead organ shrivels away; the vertex shader does that)
   float sen = clamp(t5.x, 0.0, 1.0);
   // pitcher rows carry youth as the negative of the same float
   float pYouth = max(-t5.x, 0.0);
@@ -266,7 +273,7 @@ void plantSurface() {
     float youth = t5.z;
     bool top = gl_FrontFacing;
     float n1 = pfbm(vec2(vPUv.x * 3.0, t * 14.0 + seed), 64.0);
-    float n2 = pfbm(vec2(vPUv.x * 11.0 + seed, t * 52.0), 64.0);
+    float n2 = 0.65 * pnoise(vec2(vPUv.x * 11.0 + seed, t * 52.0), 64.0) + 0.35 * pnoise(vec2(vPUv.x * 23.0 + seed, t * 107.0), 64.0);
     // broad patches a few centimetres across: where the blade is thicker, older, more or less in the sun
     float n0 = pnoise(vec2(vPUv.x * 1.6 + seed * 0.7, t * 3.3 + seed), 64.0);
     vec3 c = top ? t0.rgb : t1.rgb;
@@ -282,10 +289,10 @@ void plantSurface() {
     // midrib, long nerves running with the margin, oblique cross veins, and a fine net between them
     float mrW = 0.022 + 0.034 * (1.0 - t);
     float mr = 1.0 - smoothstep(mrW * 0.3, mrW, as);
-    float lvx = as * 2.6 + 0.12 * sin(t * 9.0 + seed) + 0.25 * pnoise(vec2(t * 6.0, seed), 64.0);
+    float lvx = as * 2.6 + 0.12 * sin(t * 9.0 + seed) + 0.25 * n0;
     float lv = (1.0 - smoothstep(0.03, 0.1, abs(fract(lvx) - 0.5))) * smoothstep(0.1, 0.28, as) * (1.0 - smoothstep(0.88, 1.0, as));
     // cross veins leave the midrib at uneven intervals, wander, and differ in strength; none is ruled
-    float pvx = t * 33.0 - as * 9.0 + 2.4 * pnoise(vec2(as * 3.0, t * 8.0 + seed), 64.0) + 0.7 * pnoise(vec2(as * 9.0 + seed, t * 29.0), 64.0);
+    float pvx = t * 33.0 - as * 9.0 + 2.4 * pnoise(vec2(as * 3.0, t * 8.0 + seed), 64.0) + 0.9 * n1;
     float pvFade = 1.0 - smoothstep(0.2, 0.6, fwidth(pvx));
     float pv = (1.0 - smoothstep(0.03, 0.12, abs(fract(pvx) - 0.5))) * smoothstep(0.04, 0.15, as) * pvFade * (0.15 + 0.85 * h12(vec2(floor(pvx), seed))) * (1.0 - 0.6 * smoothstep(0.45, 1.0, as));
     vec2 np = vec2(as * 11.0, t * 58.0 + seed);
@@ -304,7 +311,7 @@ void plantSurface() {
     c = mix(c, vec3(0.2, 0.13, 0.04), spot * 0.55);
     c = mix(c, c * vec3(1.05, 0.72, 0.45), smoothstep(0.94, 1.0, as) * 0.6);
     // senescence starts at the tip and the margin and spreads in uneven patches; the veins hold their green longest
-    float sl = clamp(sen * 2.2 - (1.0 - t) * 0.5 - (1.0 - as) * 0.3 + (0.8 * (n0 - 0.5) + 0.35 * (pnoise(vec2(vPUv.x * 5.0 + seed, t * 17.0), 64.0) - 0.5)) * smoothstep(0.0, 0.2, sen), 0.0, 1.0) * step(0.0001, sen);
+    float sl = clamp(sen * 2.2 - (1.0 - t) * 0.5 - (1.0 - as) * 0.3 + (0.8 * (n0 - 0.5) + 0.35 * (sen > 0.0 ? pnoise(vec2(vPUv.x * 5.0 + seed, t * 17.0), 64.0) - 0.5 : 0.0)) * smoothstep(0.0, 0.2, sen), 0.0, 1.0) * step(0.0001, sen);
     float sv = sl * (1.0 - 0.3 * vein - 0.45 * mr);
     // living tissue is never a pure hue
     c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.88);
@@ -333,9 +340,9 @@ void plantSurface() {
     float reliefFade = (1.0 - smoothstep(0.03, 0.1, fwidth(pvx))) * (1.0 - smoothstep(0.004, 0.012, fwidth(lvx)));
     float relief = mr * 0.0006 * (1.0 - smoothstep(0.02, 0.06, fwidth(as))) + vein * 0.00034 * reliefFade + net * 0.00008;
     // between the veins the blade is faintly quilted
-    relief -= 0.00018 * (1.0 - vein) * pnoise(vec2(as * 6.0 + seed, t * 21.0), 64.0) * reliefFade;
+    relief -= 0.00018 * (1.0 - vein) * n1 * reliefFade;
     // dead tissue is paper: it crinkles
-    float crinkle = sl * (pnoise(vec2(vPUv.x * 7.0 + seed, t * 31.0), 64.0) - 0.5) * (1.0 - smoothstep(0.1, 0.3, fwidth(t * 31.0)));
+    float crinkle = sl > 0.0 ? sl * (pnoise(vec2(vPUv.x * 7.0 + seed, t * 31.0), 64.0) - 0.5) * (1.0 - smoothstep(0.1, 0.3, fwidth(t * 31.0))) : 0.0;
     gBump = (top ? -1.0 : 1.0) * relief + 0.00012 * (n2 - 0.5) + 0.0006 * crinkle;
     // light through the blade: most where it is thin, toward the margin and in a young leaf; ribs and veins show dark
     float thin = (0.72 + 0.4 * smoothstep(0.15, 1.0, as)) * (1.0 + 0.35 * youth) * (0.85 + 0.3 * n0);
@@ -382,11 +389,11 @@ void plantSurface() {
         float fleck = (1.0 - smoothstep(fr, fr + 0.1, fw.x)) * step(fw.w, 0.12 + 0.45 * q0 * density + 0.3 * m) * fFade * join;
         c = mix(c, mark * 0.85, fleck * 0.5 * contrast);
       }
-      c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (pnoise(vec2(uvw.x * cells, a * 4.0), cells) - 0.5)));
+      c = mix(c, mix(c, t1.rgb, 0.65), t5.z * smoothstep(0.25, 1.0, a + 0.2 * (q0 - 0.5)));
       // the side that faced the light is flushed
       float blush = 0.5 + 0.5 * cos((uvw.x - fract(seed * 0.37)) * 6.2832);
       c = mix(c, mix(c, t1.rgb, 0.45), blush * (0.12 + 0.3 * t5.z) * smoothstep(0.15, 0.8, a + 0.3 * (q0 - 0.5)) * contrast);
-      c *= 0.93 + 0.14 * join * pnoise(vec2(uvw.x * cells * 6.0, a * 40.0), cells * 6.0);
+      c *= 0.93 + 0.14 * join * qf;
       // the rim takes up the colour of the peristome it carries
       c = mix(c, t2.rgb, 0.3 * smoothstep(0.88, 1.0, a));
       c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.9);
@@ -480,8 +487,11 @@ void plantSurface() {
       gBump *= smoothstep(0.85, 0.15, pYouth);
     }
     // a pitcher dies back from the lid down, but in patches, yellowing before it browns and ending as paper
-    float bn = pnoise(vec2(uvw.x * cells * 2.0 + seed, a * 9.0), cells * 2.0);
-    float b2 = pnoise(vec2(uvw.x * cells * 7.0, a * 31.0 + seed), cells * 7.0);
+    float bn = 0.5, b2 = 0.5;
+    if (sen > 0.0) {
+      bn = pnoise(vec2(uvw.x * cells * 2.0 + seed, a * 9.0), cells * 2.0);
+      b2 = pnoise(vec2(uvw.x * cells * 7.0, a * 31.0 + seed), cells * 7.0);
+    }
     float sl = clamp(sen * 2.3 - (1.0 - min(a, 1.0)) * 1.3 + (0.75 * (bn - 0.5) + 0.3 * (b2 - 0.5)) * smoothstep(0.0, 0.25, sen), 0.0, 1.0);
     if (part < 8.5) {
       if (sen > 0.0) {
@@ -533,7 +543,7 @@ const FRAG_LIGHTS_END = /* glsl */ `
   if (uDapple > 0.0) {
     vec2 dp = vec2(dot(vWorldP, uDapX), dot(vWorldP, uDapY)) * 6.5 + 40.0;
     dp += 0.25 * sin(dp.yx * 1.9 + uDapT * 0.33) + vec2(uDapT * 0.021, 0.0);
-    dl = 1.0 - uDapple * (1.0 - smoothstep(0.36, 0.6, pfbm(dp, 64.0)));
+    dl = 1.0 - uDapple * (1.0 - smoothstep(0.36, 0.6, 0.62 * pnoise(dp, 64.0) + 0.38 * pnoise(dp * 2.1 + 7.3, 64.0)));
     reflectedLight.directDiffuse *= dl;
     reflectedLight.directSpecular *= dl;
   }

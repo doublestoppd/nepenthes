@@ -165,7 +165,9 @@ export class Stage {
   private started = false;
 
   constructor(readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    this.renderer = // no antialiasing on the canvas itself: the scene is always drawn into one antialiased off-screen buffer and copied
+    // across, so a second set of samples on the canvas would only be paid for and thrown away
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -360,10 +362,6 @@ export class Stage {
     this.renderer.info.reset();
     this.started = true;
     const lens = this.look.lens !== false && !this.autoLensOff;
-    if (!lens && this.resScale >= 1) {
-      this.renderer.render(this.scene, this.rig.camera);
-      return;
-    }
     // Adaptive resolution changes only this off-screen buffer, never the canvas: the last pass stretches it to fit.
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     size.set(Math.max(2, Math.round(size.x * this.resScale)), Math.max(2, Math.round(size.y * this.resScale)));
@@ -404,7 +402,8 @@ export class Stage {
     if (this.winT < 2) return;
     const f = this.winN / this.winT;
     this.winT = this.winN = 0;
-    if (f < 50) { this.slowT++; this.fastT = 0; } else { this.slowT = 0; if (f > 57) this.fastT += 2; }
+    // the target is 30 frames a second: below that quality gives way, and it is only raised again with clear headroom
+    if (f < 28) { this.slowT++; this.fastT = 0; } else { this.slowT = 0; if (f > 40) this.fastT += 2; }
     if (this.slowT >= 2 && this.resScale <= 0.6 && !this.autoLensOff && this.look.lens !== false) {
       // last resort, after resolution: drop the lens pass
       this.autoLensOff = true;

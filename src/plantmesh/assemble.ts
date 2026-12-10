@@ -267,7 +267,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
       y: [fy[0] * cs + fz[0] * sn, fy[1] * cs + fz[1] * sn, fy[2] * cs + fz[2] * sn],
       z: [fz[0] * cs - fy[0] * sn, fz[1] * cs - fy[1] * sn, fz[2] * cs - fy[2] * sn],
     };
-    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
+    out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, pose.grow < 0.22 ? { radial: 20, rings: 14 } : big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
   }
   return out;
 }
@@ -360,6 +360,10 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       encodeLeafLook(leaf.look, sen, buf);
       // past 1, the same float fades the organ out (see the shader)
       buf[20] = sen + leafFade(leaf, t);
+      // where the leaf joins the stem: a shed leaf shrivels back to this point (see the vertex shader)
+      buf[24] = leaf.anchor[0];
+      buf[25] = leaf.anchor[1];
+      buf[26] = leaf.anchor[2];
       buf[22] = 1 - clamp01((t - leaf.bornAt) / 22);
       // the tendril shares the leaf's row; its colour sits in texel 4
       buf[16] = lin(tc[0]);

@@ -12,6 +12,8 @@ import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit, writeLooks
 import { type PlantMaterials, createPlantMaterials, LookTable } from './plantMaterial';
 
 interface Unit {
+  /** frame this unit's mesh was last rebuilt */
+  built: number;
   sig: string;
   solid: MeshData | null;
   sheet: MeshData | null;
@@ -125,6 +127,8 @@ export class PlantView {
   private roomsKey = -1;
   /** quantisation of growth values; coarser while replaying fast */
   steps = 3000;
+  /** CPU time a frame may spend rebuilding growing organs before they start taking turns */
+  budgetMs = 5;
   stats = { triangles: 0, units: 0, dynamicUnits: 0, rebuilt: 0 };
 
   constructor() {
@@ -186,16 +190,21 @@ export class PlantView {
       this.rooms = swayRoom(st);
     }
     let rebuilt = 0, dynDirty = false, membershipChanged = false;
+    const t0 = performance.now();
     this.spots.clear();
     const touch = (key: string, sig: string, settled: boolean, build: () => void): void => {
       let u = this.units.get(key);
       if (!u) {
-        u = { sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0 };
+        u = { built: -9, sig: '', solid: null, sheet: null, settled: false, inStatic: false, seen: 0 };
         this.units.set(key, u);
         membershipChanged = true;
       }
       u.seen = this.frame;
-      if (u.sig !== sig) {
+      // Rebuilding is given a few milliseconds a frame. Past that, an organ that was rebuilt on the previous frame keeps
+      // that mesh for one more, so under load organs take turns and none is ever more than a frame behind.
+      const defer = u.sig !== '' && !settled && u.built === this.frame - 1 && performance.now() - t0 > this.budgetMs;
+      if (u.sig !== sig && !defer) {
+        u.built = this.frame;
         this.solidB.nv = this.solidB.ni = 0;
         this.sheetB.nv = this.sheetB.ni = 0;
         build();

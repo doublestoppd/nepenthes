@@ -153,8 +153,21 @@ export class PitcherForm {
     // pitcher is, so a young pitcher is a slight swelling on its end, not a small copy with a thin neck.
     this.profile[0] = shape.baseRadius / this.H;
     this.tiltM = Math.tan(shape.mouthTilt) * this.profile[this.profile.length - 1]! * this.inflate;
+    const q = this.seed;
+    this.leanX = ((q % 11) / 10 - 0.5) * 0.07;
+    this.leanZ = ((q % 7) / 6 - 0.5) * 0.09 - shape.hip * 0.02;
+    this.hipAmt = 0.03 + 0.05 * ((q % 13) / 12);
+    this.hipAt = 0.26 + 0.1 * ((q % 17) / 16);
+    this.growClamped = clamp01(pose.grow);
+    this.tipK = 0.7 + 0.28 * (1 - smoothstep(0, 0.12, this.growClamped));
     this.top = this.axis(1);
   }
+  private leanX = 0;
+  private leanZ = 0;
+  private hipAmt = 0;
+  private hipAt = 0;
+  private growClamped = 0;
+  private tipK = 0;
 
   /** Axis position (metres, pitcher-local) at arc fraction a. */
   axis(a: number): Vec3 {
@@ -165,9 +178,8 @@ export class PitcherForm {
       return [0, (centre[1] - Rb * Math.cos(phi)) * H, (centre[2] - hip * Rb * Math.sin(phi)) * H];
     }
     // the body is never a straight tube: it leans a little, to one side and fore or aft, and comes back under the mouth
-    const s = (a - vb) / (1 - vb), bow = Math.sin(Math.PI * clamp(s, 0, 1)), q = this.seed;
-    const lx = ((q % 11) / 10 - 0.5) * 0.07, lz = ((q % 7) / 6 - 0.5) * 0.09 - hip * 0.02;
-    return [lx * bow * H, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb + lz * bow) * H];
+    const s = (a - vb) / (1 - vb), bow = Math.sin(Math.PI * clamp(s, 0, 1));
+    return [this.leanX * bow * H, (centre[1] + (a - vb)) * H, (centre[2] - hip * Rb + this.leanZ * bow) * H];
   }
   tangent(a: number): Vec3 {
     if (a < this.vb) {
@@ -196,14 +208,14 @@ export class PitcherForm {
     {
       // Soften the profile so no pitcher is a ruled cone or cylinder: a slight hip low down, a waist under the mouth
       // before the rim turns out, and on wingless pitchers the two low ridges where the wings would run.
-      const q = this.seed;
-      const hip = 0.03 + 0.05 * ((q % 13) / 12), hipAt = 0.26 + 0.1 * ((q % 17) / 16);
-      const dh = (a - hipAt) / 0.13, dw = (a - 0.9) / 0.055;
-      r *= 1 + (hip * Math.exp(-dh * dh) - 0.04 * Math.exp(-dw * dw)) * smoothstep(0.06, 0.2, a);
-      if (this.shape.wings <= 0.002) {
+      const dh = (a - this.hipAt) / 0.13, dw = (a - 0.9) / 0.055;
+      const dh2 = dh * dh, dw2 = dw * dw;
+      if (dh2 < 9 || dw2 < 9) r *= 1 + (this.hipAmt * (dh2 < 9 ? Math.exp(-dh2) : 0) - 0.04 * (dw2 < 9 ? Math.exp(-dw2) : 0)) * smoothstep(0.06, 0.2, a);
+      if (this.shape.wings <= 0.002 && a > 0.15 && a < 0.95) {
+        // (1 - cos x is x * x / 2 near 0, which saves the angle wrapping)
         const th = u * 6.2832;
-        const d1 = (Math.atan2(Math.sin(th - 0.34), Math.cos(th - 0.34))) / 0.13, d2 = (Math.atan2(Math.sin(th + 0.34), Math.cos(th + 0.34))) / 0.13;
-        r *= 1 + 0.02 * (Math.exp(-d1 * d1) + Math.exp(-d2 * d2)) * smoothstep(0.15, 0.4, a) * (1 - smoothstep(0.8, 0.95, a));
+        const c1 = 1 - Math.cos(th - 0.34), c2 = 1 - Math.cos(th + 0.34);
+        if (c1 < 0.08 || c2 < 0.08) r *= 1 + 0.02 * ((c1 < 0.08 ? Math.exp(-c1 / 0.00845) : 0) + (c2 < 0.08 ? Math.exp(-c2 / 0.00845) : 0)) * smoothstep(0.15, 0.4, a) * (1 - smoothstep(0.8, 0.95, a));
       }
     }
     if (this.wither > 0) {
@@ -213,7 +225,7 @@ export class PitcherForm {
     const club = base * (1 + 0.45 * this.club * smoothstep(0, 0.4, a) * (1 - 0.45 * smoothstep(0.7, 1, a)));
     // a bud is sealed: its top draws in to a blunt point that only widens into a mouth as the pitcher fills out
     // (at the very start it comes to a point, like the bare tendril tip it grows from)
-    const tip = 1 - (0.7 + 0.28 * (1 - smoothstep(0, 0.12, clamp01(this.pose.grow)))) * this.closed * Math.pow(smoothstep(0.55, 1, a), 1.4);
+    const tip = this.closed > 0 && a > 0.55 ? 1 - this.tipK * this.closed * Math.pow(smoothstep(0.55, 1, a), 1.4) : 1;
     return Math.max(r, base * 0.999, club) * tip * this.H;
   }
   /** Extra axis length (fraction) of the rim at angle theta: oblique mouth plus neck. */
@@ -234,7 +246,9 @@ export class PitcherForm {
   /** Surface point at angle theta (0 = front, +z), axis fraction a, radius offset inward by inset metres. */
   surface(theta: number, a: number, inset = 0): Vec3 {
     const c = this.axis(a), t = this.tangent(a);
-    const r = this.radius(a, theta / 6.2832) - inset;
+    // a negative inset is a wall thickness, never more than 40 % of the radius there
+    const r0 = this.radius(a, theta / 6.2832);
+    const r = inset < 0 ? r0 - Math.min(-inset, r0 * 0.4) : r0 - inset;
     const ct = Math.cos(theta), st = Math.sin(theta);
     // front direction A = X x T, side = X
     return [c[0] + r * st, c[1] + r * ct * -t[2], c[2] + r * ct * t[1]];
@@ -294,25 +308,33 @@ export function buildPitcher(
   const thetaOf = (i: number) => -Math.PI + (i / nu) * TAU;
   const vOf = (j: number) => (j <= nb ? (j / nb) * F.vb : F.vb + ((j - nb) / ns) * (1 - F.vb));
   const wall = shape.wall * H;
+  // the rim's offset depends only on the column, and each vertex's place along the axis is wanted more than once
+  const rimOff = new Float64Array(nu + 1);
+  for (let i = 0; i <= nu; i++) rimOff[i] = F.rimOffset(thetaOf(i));
+  const ringAi = (v: number, i: number): number => (v > 0.42 ? v + rimOff[i]! * ((v - 0.42) / 0.58) * ((v - 0.42) / 0.58) : v);
+  let lastA = 0;
 
   // ---- body exterior
-  b.grid(nu, nvTotal, (i, j) => F.surface(thetaOf(i), F.ringA(vOf(j), thetaOf(i))), {
+  b.grid(nu, nvTotal, (i, j) => F.surface(thetaOf(i), (lastA = ringAi(vOf(j), i))), {
     part: Part.body,
     wrapU: true,
     uv: (i, j) => [i / nu, vOf(j)],
-    local: (i, j) => [i / nu, F.ringA(vOf(j), thetaOf(i)), 0],
+    local: (i) => [i / nu, lastA, 0],
   });
 
   // ---- interior wall, from the rim down to the fluid, and the fluid surface
   const fluidA = clamp(shape.fluid, F.vb + 0.08, 0.8);
   const ni = Math.max(5, Math.round(nvTotal * 0.5));
-  const innerA = (j: number, th: number) => mix(fluidA, F.ringA(1, th), Math.pow(j / ni, 0.8));
-  b.grid(nu, ni, (i, j) => F.surface(thetaOf(i), innerA(j, thetaOf(i)), Math.min(wall, F.radius(innerA(j, thetaOf(i))) * 0.4)), {
+  const innerK = new Float64Array(ni + 1);
+  for (let j = 0; j <= ni; j++) innerK[j] = Math.pow(j / ni, 0.8);
+  const innerA = (j: number, i: number) => mix(fluidA, 1 + rimOff[i]!, innerK[j]!);
+  const front = Math.round(nu / 2);
+  b.grid(nu, ni, (i, j) => F.surface(thetaOf(i), (lastA = innerA(j, i)), -wall), {
     part: Part.interior,
     wrapU: true,
     flip: true,
-    uv: (i, j) => [i / nu, innerA(j, 0)],
-    local: (i, j) => [i / nu, innerA(j, thetaOf(i)), (1 - j / ni)],
+    uv: (i, j) => [i / nu, innerA(j, front)],
+    local: (i, j) => [i / nu, lastA, (1 - j / ni)],
   });
   {
     const c = F.axis(fluidA);
