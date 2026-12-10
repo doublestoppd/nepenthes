@@ -43,8 +43,10 @@ export interface GrowthParams {
   lightPull: number;
   /** multiplies the plant's own mutation gene */
   mutation: number;
+  /** 1: there is a shrub to climb; 0: nothing to climb, and the vine trails over the ground */
+  support: number;
 }
-export const DEFAULT_PARAMS: GrowthParams = { growthRate: 1, internode: 1, leafSize: 1, pitcherSize: 1, branching: 1, lightPull: 1, mutation: 1 };
+export const DEFAULT_PARAMS: GrowthParams = { growthRate: 1, internode: 1, leafSize: 1, pitcherSize: 1, branching: 1, lightPull: 1, mutation: 1, support: 1 };
 
 export interface PitcherOrgan {
   id: number;

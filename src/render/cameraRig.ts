@@ -23,7 +23,7 @@ interface View {
 
 const PITCH_MIN = -0.5, PITCH_MAX = 1.2;
 /** the whole-plant view looks very slightly down */
-const HOME_PITCH = 0.06;
+export const HOME_PITCH = 0.06;
 
 export class CameraRig {
   readonly camera = new THREE.PerspectiveCamera(30, 1, 0.05, 80);
@@ -105,6 +105,8 @@ export class CameraRig {
    * Whole-plant view. The angle the user has turned to is kept (the plant is framed from wherever they are looking)
    * unless `front` asks for the view from the front.
    */
+  /** the angle the whole-plant view looks down at (steeper for a plant that lies on the ground) */
+  homePitch = HOME_PITCH;
   frameAll(immediate = false, front = false): void {
     const h = this.homeView();
     this.goal.x = h.x;
@@ -115,7 +117,7 @@ export class CameraRig {
       // turn back the short way round
       this.cur.yaw = Math.atan2(Math.sin(this.cur.yaw), Math.cos(this.cur.yaw));
       this.goal.yaw = 0;
-      this.goal.pitch = HOME_PITCH;
+      this.goal.pitch = this.homePitch;
     }
     this.clampGoal();
     if (immediate) this.cur = { ...this.goal };
@@ -152,7 +154,7 @@ export class CameraRig {
     const k = 1 - Math.exp(-dt * 9);
     const ok = (v: View): boolean => v.d > 0 && Number.isFinite(v.x + v.y + v.z + v.yaw + v.pitch);
     if (!ok(this.goal)) {
-      this.goal = { x: 0, y: 0.1, z: 0, d: 4, yaw: 0, pitch: HOME_PITCH };
+      this.goal = { x: 0, y: 0.1, z: 0, d: 4, yaw: 0, pitch: this.homePitch };
       this.frameAll();
     }
     if (!ok(this.cur)) this.cur = { ...this.goal };

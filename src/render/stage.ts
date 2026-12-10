@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import type { PlantState } from '../engine/types';
 import { terrainY } from '../engine/world';
 import { AmbientLife } from './life';
-import { CameraRig } from './cameraRig';
+import { CameraRig, HOME_PITCH } from './cameraRig';
 import { PlantView } from './plantView';
 import { type Forest, buildForest } from './forest';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
@@ -327,7 +327,12 @@ export class Stage {
     // the whole-plant view frames the plant and the moss it stands in; a little of the widest leaves may run off
     const hw = Math.max(0.3, wide * 0.9 + 0.03);
     this.rig.home = { minX: -hw, maxX: hw, minY: -0.1, maxY: Math.max(0.5, tipY + 0.1) };
-    this.rig.bounds = { minX: -0.58, maxX: 0.58, minY: -0.45, maxY: Math.max(1.6, top + 0.3) };
+    // a plant lying on the ground is looked down on, so its depth, not its height, fills the picture from top to bottom
+    if (st.params.support === 0) this.rig.home = { minX: -hw, maxX: hw, minY: -0.6 * wide - 0.08, maxY: 0.6 * wide + 0.22 };
+    this.forest.setSupport(st.params.support !== 0);
+    const bx = st.params.support !== 0 ? 0.58 : 1;
+    this.rig.homePitch = st.params.support !== 0 ? HOME_PITCH : 0.55;
+    this.rig.bounds = { minX: -bx, maxX: bx, minY: -0.45, maxY: Math.max(1.6, top + 0.3) };
     this.rig.floorY = -0.9;
     this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.05, maxY: Math.max(0.3, top + 0.05) };
   }

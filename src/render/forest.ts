@@ -22,6 +22,8 @@ export interface Forest {
   sky: BackdropUniforms;
   /** advance the wind */
   update(time: number, wind: number): void;
+  /** show or hide the shrub the plant climbs */
+  setSupport(on: boolean): void;
 }
 
 const V = (x = 0, y = 0, z = 0): THREE.Vector3 => new THREE.Vector3(x, y, z);
@@ -516,6 +518,7 @@ void main() { gl_FragColor = vec4(mix(uHorizon, uTop, smoothstep(0.0, 0.8, norma
   });
 
   // ---------------------------------------------------------------- the shrub the plant climbs
+  const supportParts: THREE.Object3D[] = [];
   {
     const geos: THREE.BufferGeometry[] = [], tips: { m: THREE.Matrix4; c: THREE.Color }[] = [];
     for (const s of supportShape()) {
@@ -534,14 +537,20 @@ void main() { gl_FragColor = vec4(mix(uHorizon, uTop, smoothstep(0.0, 0.8, norma
     const shrub = new THREE.Mesh(mergeGeometries(geos)!, mat);
     shrub.castShadow = shrub.receiveShadow = true;
     group.add(shrub);
+    supportParts.push(shrub);
     const tipMat = new THREE.MeshStandardMaterial({ roughness: 0.5, side: THREE.DoubleSide });
     sway(tipMat, 0.004, 2.4);
-    group.add(instanced(leafGeometry(), tipMat, tips, true));
+    const sprays = instanced(leafGeometry(), tipMat, tips, true);
+    group.add(sprays);
+    supportParts.push(sprays);
   }
 
   return {
     group,
     sky,
+    setSupport(on: boolean): void {
+      for (const o of supportParts) o.visible = on;
+    },
     update(time: number, w: number): void {
       wind.uTime.value = time;
       wind.uWind.value = w;

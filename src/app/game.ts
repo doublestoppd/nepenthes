@@ -120,7 +120,7 @@ export class Game {
     const saved = this.demo ? null : this.load();
     let regrown = false;
     if (this.demo) {
-      this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);
+      this.plant = createPlant(Number(q.get('seed') ?? 7), { ...DEFAULT_PARAMS, ...(q.has('mut') ? { mutation: Number(q.get('mut')) } : {}), ...(q.get('support') === '0' ? { support: 0 } : {}) });
       const days = Number(q.get('day') ?? (q.has('diag') ? 110 : 90));
       for (let d = 0; d < days; d++) {
         Object.assign(this.plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
@@ -468,6 +468,30 @@ export class Game {
     this.sim.op({ kind: 'params', params: { ...this.plant.params, [k]: v } });
     this.emit();
   }
+  /**
+   * Give the plant a shrub to climb, or take it away. Where a plant grows depends on this from its first climbing
+   * node, so the same seed is grown again to the same age, with or without the shrub.
+   */
+  setSupport(on: boolean): void {
+    const old = this.plant;
+    if ((old.params.support !== 0) === on) return;
+    const plant = createPlant(old.seed, { ...old.params, support: on ? 1 : 0 });
+    for (let d = 0; d < old.time; d++) {
+      Object.assign(plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
+      advance(plant, Math.min(1, old.time - d));
+    }
+    plant.care = { ...old.care };
+    this.plant = plant;
+    this.sim.setPlant(plant);
+    this.clock = plant.time;
+    this.selected = null;
+    this.replayT = null;
+    this.follow = true;
+    this.stage.setPlantBounds(plant, plant.time);
+    this.stage.rig.frameAll(false, true);
+    this.save();
+    this.say(on ? 'Regrown with a shrub to climb' : 'Regrown with nothing to climb');
+  }
   /** Switch the need for watering, misting and feeding on or off. */
   setCarefree(on: boolean): void {
     this.sim.op({ kind: 'carefree', on });
@@ -480,7 +504,7 @@ export class Game {
     this.emit();
   }
   resetAdvanced(): void {
-    this.sim.op({ kind: 'params', params: { ...DEFAULT_PARAMS } });
+    this.sim.op({ kind: 'params', params: { ...DEFAULT_PARAMS, support: this.plant.params.support } });
     this.stage.look = { ...DEFAULT_LOOK };
     this.emit();
   }

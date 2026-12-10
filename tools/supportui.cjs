@@ -1,0 +1,35 @@
+// Click-test: switch the shrub off and on in the Advanced panel on a grown, saved plant.
+const { chromium } = require('playwright');
+const out = process.argv[2];
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 420, height: 800 }, deviceScaleFactor: 1 });
+  await p.goto('http://localhost:5173/');
+  await p.waitForFunction('window.__ready', null, { timeout: 120000 });
+  await p.getByText('Watch it grow').click();
+  await p.waitForTimeout(500);
+  await p.evaluate(() => { const g = window.game; g.playing = false; g.newPlant(7); });
+  await p.evaluate(async () => { const g = window.game; for (let i = 0; i < 100; i++) { g.sim.advanceTo(i + 1, [0, 1, 0.3]); await new Promise((r) => setTimeout(r, 120)); } });
+  await p.waitForTimeout(4000);
+  const info = () => p.evaluate(() => { const st = window.game.plant; let maxY = 0; for (const a of st.axes) for (const k of a.nodes) maxY = Math.max(maxY, k.pos[1]); return { day: +st.time.toFixed(1), support: st.params.support, maxY: +maxY.toFixed(2), status: document.querySelector('.status, header p, .sub')?.textContent, toast: window.game.toast }; });
+  console.log('grown   ', JSON.stringify(await info()));
+  await p.getByText('Advanced').click();
+  await p.getByText('A shrub to climb').click();
+  await p.waitForTimeout(6000);
+  console.log('no shrub', JSON.stringify(await info()));
+  await p.locator('.panel .x').click();
+  await p.waitForTimeout(3000);
+  await p.screenshot({ path: `${out}/support_off.png` });
+  await p.reload();
+  await p.waitForFunction('window.__ready', null, { timeout: 120000 });
+  await p.waitForTimeout(3000);
+  console.log('reloaded', JSON.stringify(await info()));
+  await p.getByText('Advanced').click();
+  await p.getByText('A shrub to climb').click();
+  await p.waitForTimeout(6000);
+  console.log('shrub   ', JSON.stringify(await info()));
+  await p.locator('.panel .x').click();
+  await p.waitForTimeout(3000);
+  await p.screenshot({ path: `${out}/support_on.png` });
+  await b.close();
+})();

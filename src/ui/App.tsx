@@ -65,6 +65,13 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
         </label>
         <p className="hint">When on, the plant stays healthy and keeps growing well without watering, misting or feeding. You can still feed pitchers for fun.</p>
       </Section>
+      <Section title="Support">
+        <label className="row check">
+          <input type="checkbox" checked={s.params.support !== 0} onChange={(e) => game.setSupport(e.target.checked)} />
+          <span>A shrub to climb</span>
+        </label>
+        <p className="hint">Without it the vine trails over the ground. Changing this grows the same seed again to the same age.</p>
+      </Section>
       <Section title="Growth (applies to new growth)">
         {P('growthRate', 'Growth rate', 0.3, 3)}
         {P('internode', 'Stem spacing')}

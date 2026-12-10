@@ -15,10 +15,13 @@ import { makeGenome, pitcherName } from './genome';
 import { makePitcherLook, makePitcherShape, rollMutation } from './pitcherGen';
 import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
 import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
-import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, supportStems } from './world';
+import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, supportStems, terrainY } from './world';
 
 const FULL = { grow: 1, wither: 0 };
 const BARS: Capsule[] = supportStems();
+const NO_BARS: Capsule[] = [];
+/** The stems there are to climb: none if the plant grows without a support. */
+const barsOf = (st: PlantState): Capsule[] => (st.params.support === 0 ? NO_BARS : BARS);
 const leafTag = (id: number): number => 100 + id;
 export const MAX_ROWS = 1000;
 
@@ -94,7 +97,7 @@ function stemRadius(axis: Axis, k: number): number {
 /** Rebuild the collision set from the saved state (stems, live leaves, pitchers, trellis). */
 export function buildColliders(st: PlantState): Colliders {
   const col = new Colliders();
-  for (const b of BARS) col.add(b.a, b.b, b.r, b.tag, CapKind.bar);
+  for (const b of barsOf(st)) col.add(b.a, b.b, b.r, b.tag, CapKind.bar);
   for (const axis of st.axes) {
     for (let k = 1; k < axis.nodes.length; k++) col.add(axis.nodes[k - 1]!.pos, axis.nodes[k]!.pos, axis.nodes[k]!.radius, axis.id);
     for (const n of axis.nodes) if (n.leaf && n.leaf.shedAt > st.time) addLeafColliders(col, n.leaf);
@@ -212,6 +215,8 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
   const u = perp(heading), v = cross(heading, u);
   const maxAng = mix(0.2, 0.55, climb);
   const gap = r + WORLD.barR + 0.004;
+  const held = P.support !== 0;
+  const away = held ? 0 : subRng(st.seed, axis.id, 77).range(0, Math.PI * 2);
   let best: Vec3 = heading, bestScore = -1e9;
   const N = 32;
   for (let c = 0; c < N; c++) {
@@ -226,15 +231,27 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
     s += (1.25 - 0.35 * climb) * dir[1]; // grow up, against gravity
     s += 0.5 * P.lightPull * dot(dir, env.lightDir); // lean to the light
     s -= 1.6 * (1 - dot(dir, heading)); // do not kink
-    if (climb > 0) {
+    if (!held) {
+      // Nothing to climb: a vine cannot hold itself up, so it trails over the moss with only its tip turned upward,
+      // each stem wandering off its own way and none of them far.
+      if (climb > 0) {
+        s -= climb * (1.25 - 0.35 * climb) * dir[1]; // (its own weight cancels the urge to rise)
+        s -= climb * 70 * Math.max(0, e[1] - terrainY(e[0], e[2]) - 0.03);
+        s -= climb * 0.6 * Math.max(0, -dir[1] - 0.5); // it settles down; it does not dive
+        s += 0.5 * climb * (dir[0] * Math.cos(away) + dir[2] * Math.sin(away));
+        s -= 45 * Math.max(0, Math.hypot(e[0], e[2]) - 0.7);
+      } else s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07);
+    } else if (climb > 0) {
       const d = distToTrellis(e);
       s -= climb * 12 * Math.min(0.25, Math.abs(d - gap)); // lean on the support
       if (e[2] < WORLD.supportZ + WORLD.barR + r + 0.002) s -= 5; // stay in front of it
     } else {
       s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07); // a rosette stays over its pot
     }
-    s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.supportHalfW - 0.015));
-    s -= 6 * Math.max(0, e[2] - 0.12);
+    if (held) {
+      s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.supportHalfW - 0.015));
+      s -= 6 * Math.max(0, e[2] - 0.12);
+    }
       const pen = col.penetration(prev.pos, e, r, (tag, kd) => tag === axis.id || kd === CapKind.leaf || kd === CapKind.tendril, 0.002);
     if (pen > 0) s -= 40 + 2000 * pen;
     s -= 300 * solidPenetration(e, r + 0.002);
@@ -244,7 +261,7 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
     }
   }
   const e = addScaled(prev.pos, best, L);
-  if (e[1] > archY(e[0]) + 0.02 || k >= 48) {
+  if ((held && e[1] > archY(e[0]) + 0.02) || k >= 48) {
     axis.ended = true;
     return false;
   }
@@ -436,7 +453,7 @@ function yawFrame(o: Vec3, f: Vec3): Frame {
  * The trellis bar a tendril running from T to B would meet: the one it can take in on its way without needing more
  * length than it has to spare. Null if none is within reach. A tendril that meets a bar grips it and winds round.
  */
-function barInReach(T: Vec3, B: Vec3, spare: number): { bar: Capsule; Q: Vec3 } | null {
+function barInReach(BARS: Capsule[], T: Vec3, B: Vec3, spare: number): { bar: Capsule; Q: Vec3 } | null {
   const D = dist(T, B);
   const M: Vec3 = [(T[0] + B[0]) / 2, (T[1] + B[1]) / 2, (T[2] + B[2]) / 2];
   let bestCost = D + spare * 1.2 + 0.03;
@@ -533,7 +550,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         s -= 1.5 * Math.max(0, Math.abs(bx) - 0.3);
         if (!upper && !rest) s -= 2 * (by - surf);
         // a climbing tendril feels for something to hold: a place where it would meet a bar on the way is preferred
-        if (upper && barInReach(T, B, Math.max(0, Math.max(Lt, D * 1.1) - D))) s += 1.4;
+        if (upper && barInReach(barsOf(st), T, B, Math.max(0, Math.max(Lt, D * 1.1) - D))) s += 1.4;
         if (s > bestScore) {
           bestScore = s;
           chosen = { shape, frame, len: Math.max(Lt, D * 1.1) };
@@ -563,7 +580,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
 
   // an upper tendril coils round a trellis bar if one is within reach
   let bar: Capsule | null = null, Q: Vec3 = [0, 0, 0];
-  const hold = upper ? barInReach(T, B, slack) : null;
+  const hold = upper ? barInReach(barsOf(st), T, B, slack) : null;
   if (hold) {
     bar = hold.bar;
     Q = hold.Q;
@@ -792,7 +809,7 @@ export function feedPitcher(st: PlantState, id: number): boolean {
   return true;
 }
 
-export type PlantStage = 'seedling' | 'rosette' | 'young vine' | 'climbing vine' | 'flowering vine';
+export type PlantStage = 'seedling' | 'rosette' | 'young vine' | 'climbing vine' | 'trailing vine' | 'flowering vine';
 export function plantStage(st: PlantState, t = st.time): PlantStage {
   const main = st.axes[0]!;
   let reached = 0;
@@ -801,5 +818,5 @@ export function plantStage(st: PlantState, t = st.time): PlantStage {
   if (reached < 5) return 'seedling';
   if (reached < main.rosetteNodes + 2) return 'rosette';
   if (reached < main.rosetteNodes + 10) return 'young vine';
-  return 'climbing vine';
+  return st.params.support === 0 ? 'trailing vine' : 'climbing vine';
 }
