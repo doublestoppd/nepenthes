@@ -70,8 +70,8 @@ export function buildLabOrgans(set: string, seed: number, solid: MeshBuilder, sh
   const soil = new THREE.Mesh(new THREE.CircleGeometry(WORLD.potTopR - WORLD.potWall, 40), new THREE.MeshStandardMaterial({ color: 0x3a2c20, roughness: 1 }));
   soil.rotation.x = -Math.PI / 2;
   soil.receiveShadow = true;
-  const shelf = new THREE.Mesh(new THREE.BoxGeometry(WORLD.shelfHalfW * 2, 0.012, WORLD.shelfFront - WORLD.shelfBack), iron);
-  shelf.position.set(0, WORLD.shelfY - 0.006, (WORLD.shelfFront + WORLD.shelfBack) / 2);
+  const shelf = new THREE.Mesh(new THREE.CylinderGeometry(WORLD.pedestalR, WORLD.pedestalR, 0.012, 48), iron);
+  shelf.position.set(0, WORLD.shelfY - 0.006, 0);
   shelf.receiveShadow = true;
   extras.push(pot, soil, shelf);
   const top = Number(q.get('top') ?? 1.2);

@@ -1,6 +1,7 @@
 // Game glue: owns the plant state, time, care actions, saving and the stage.
 import * as THREE from 'three';
 import { DRAIN_DAYS, mood } from '../engine/care';
+import { WORLD_VERSION } from '../engine/world';
 import { advance, createPlant, findPitcher, livePitchers, plantStage } from '../engine/grow';
 import { FEED_INTERVAL_DAYS, canFeed, pitcherFluid, pitcherStage } from '../engine/timeline';
 import { THEMES } from '../geom/look';
@@ -77,6 +78,8 @@ export interface Snapshot {
 
 interface SaveFile {
   v: 1;
+  /** layout of the pot, pedestal and trellis the plant grew in (absent in saves from the first layout) */
+  world?: number;
   plant: PlantState;
   look: LookSettings;
   speedIdx: number;
@@ -116,6 +119,7 @@ export class Game {
     if (q.get('reduced') === '1') this.stage.look.reduced = true;
     if (q.get('drama') === '0') this.stage.look.drama = false;
     const saved = this.demo ? null : this.load();
+    let regrown = false;
     if (this.demo) {
       this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);
       const days = Number(q.get('day') ?? 90);
@@ -127,6 +131,17 @@ export class Game {
       if (q.has('neglect')) Object.assign(this.plant.care, { water: 0.15, mist: 0.3, food: 0.1 });
     } else if (saved) {
       this.plant = saved.plant;
+      if (saved.world !== WORLD_VERSION) {
+        // The plant grew round a trellis that no longer exists. Grow the same seed again, to the same age, in the new pot.
+        const old = saved.plant;
+        this.plant = createPlant(old.seed, old.params);
+        for (let d = 0; d < old.time; d++) {
+          Object.assign(this.plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
+          advance(this.plant, Math.min(1, old.time - d));
+        }
+        this.plant.care = { ...old.care };
+        regrown = true;
+      }
       this.stage.look = { ...DEFAULT_LOOK, ...saved.look };
       this.speedIdx = saved.speedIdx ?? 1;
     } else {
@@ -142,7 +157,7 @@ export class Game {
     this.stage.rig.frameAll(true);
     if (this.demo && q.has('zoom')) {
       this.follow = false;
-      this.stage.rig.setView(Number(q.get('cx') ?? 0), Number(q.get('cy') ?? 0.3), Number(q.get('zoom')));
+      this.stage.rig.setView(Number(q.get('cx') ?? 0), Number(q.get('cy') ?? 0.3), Number(q.get('zoom')), Number(q.get('yaw') ?? 0), q.has('pitch') ? Number(q.get('pitch')) : undefined);
     }
     this.stage.rig.onTap = (x, y) => this.tap(x, y);
     this.stage.rig.onUserMove = () => {
@@ -152,6 +167,11 @@ export class Game {
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onHide);
     this.snap = this.makeSnapshot();
+    if (regrown) {
+      this.save();
+      // (said a moment later, once the picture is up)
+      setTimeout(() => this.say('New pot and trellis: your plant was regrown from its seed'), 1200);
+    }
     this.raf = requestAnimationFrame(this.tick);
   }
 
@@ -202,8 +222,7 @@ export class Game {
       } else viewT = this.replayT;
     }
     this.stage.setPlantBounds(this.plant, viewT);
-    if (this.follow && this.stage.rig.isWide() === false) this.stage.rig.frameAll();
-    else if (this.follow) this.stage.rig.frameAll();
+    if (this.follow) this.stage.rig.frameAll();
     const selRow = this.selected !== null ? (findPitcher(this.plant, this.selected)?.pitcher.row ?? -10) : -10;
     this.sound.daylight = this.stage.daylight;
     const cr = this.plant.care;
@@ -393,7 +412,8 @@ export class Game {
   }
   home(): void {
     this.follow = true;
-    this.stage.rig.frameAll();
+    // the button also turns the view back to the front
+    this.stage.rig.frameAll(false, true);
     this.emit();
   }
   replay(): void {
@@ -462,7 +482,7 @@ export class Game {
   private save(): void {
     if (this.welcome || this.demo) return;
     try {
-      const file: SaveFile = { v: 1, plant: this.plant, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
+      const file: SaveFile = { v: 1, world: WORLD_VERSION, plant: this.plant, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
       localStorage.setItem(SAVE_KEY, JSON.stringify(file));
     } catch {
       /* storage full or unavailable: the game still runs */
@@ -471,7 +491,7 @@ export class Game {
   /** The regular save while the game runs: the plant is turned into text off the main thread, so no frame waits. */
   private saveSoon(): void {
     if (this.welcome || this.demo) return;
-    const rest = { v: 1, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
+    const rest = { v: 1, world: WORLD_VERSION, look: this.stage.look, speedIdx: this.speedIdx, sound: this.sound.enabled };
     this.sim.serialise((plant) => {
       try {
         localStorage.setItem(SAVE_KEY, `{"plant":${plant},${JSON.stringify(rest).slice(1)}`);

@@ -206,7 +206,7 @@ export function App({ game }: { game: Game }) {
             <p>
               This is a <i>Nepenthes</i>, a tropical pitcher plant. It starts as a small rosette, then climbs the trellis as a vine. Every leaf ends in a tendril, and every tendril can grow a pitcher.
             </p>
-            <p>Keep it watered and misted, and drop an insect into an open pitcher now and then. Drag to move, scroll or pinch to zoom, tap a pitcher to meet it.</p>
+            <p>Keep it watered and misted, and drop an insect into an open pitcher now and then. Drag to turn the plant round, scroll or pinch to zoom, drag with two fingers to slide the view, tap a pitcher to meet it.</p>
             <div className="cardbtns">
               <button className="small primary" onClick={() => game.dismissWelcome(true)}>Watch it grow</button>
               <button className="small" onClick={() => game.dismissWelcome(false)}>Start paused</button>

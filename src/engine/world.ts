@@ -1,4 +1,4 @@
-// Fixed surroundings the plant reacts to: pot, shelf, trellis, wall.
+// Fixed surroundings the plant reacts to: the pot, the pedestal it stands on, and the trellis stuck in the pot.
 // Pure data shared by the growth engine (collisions, support) and the renderer.
 // Origin = centre of the soil surface. Units are metres, y is up, +z faces the viewer.
 import { type Vec3, clamp } from '../core/vec';
@@ -16,21 +16,27 @@ export const WORLD = {
   soilMound: 0.004,
   saucerR: 0.155,
   saucerH: 0.022,
-  /** top surface of the stand's top shelf */
+  /** top surface of the pedestal (the name is from when the pot stood on a shelf) */
   shelfY: -0.172,
-  shelfHalfW: 0.27,
-  shelfBack: -0.19,
-  shelfFront: 0.2,
-  trellisZ: -0.17,
-  trellisHalfW: 0.24,
-  trellisSpringY: 0.86,
-  trellisTopY: 1.1,
+  /** radius of the pedestal's round top */
+  pedestalR: 0.25,
+  /** the trellis is a flat panel standing in the soil toward the back of the pot */
+  trellisZ: -0.085,
+  /** half its width at full spread, and at soil level where its feet stand inside the pot */
+  trellisHalfW: 0.23,
+  trellisFootHalfW: 0.11,
+  /** height by which it has spread to full width */
+  trellisSpreadY: 0.42,
+  trellisSpringY: 0.84,
+  trellisTopY: 1.06,
   barR: 0.0055,
   floorY: -1.02,
-  wallZ: -0.52,
+  /** height the lamp's cord comes down from */
   ceilingY: 1.95,
-  roomHalfW: 2.6,
 } as const;
+
+/** WORLD as it was laid out before the pot got its own trellis. A plant saved in an older world is regrown. */
+export const WORLD_VERSION = 2;
 
 export interface Capsule {
   a: Vec3;
@@ -51,17 +57,42 @@ export function archY(x: number): number {
 
 export const TRELLIS_TAG = -2;
 
-/** Rods of the trellis back, as capsules. The renderer draws exactly these. */
+/** Half-width of the trellis panel at height y: it fans out from its feet in the pot to full width. */
+export function trellisHalfWAt(y: number): number {
+  const W = WORLD, t = clamp(y / W.trellisSpreadY, 0, 1);
+  return W.trellisFootHalfW + (W.trellisHalfW - W.trellisFootHalfW) * t * t * (3 - 2 * t);
+}
+
+/** How far below the soil the trellis's feet go. */
+export const TRELLIS_FOOT_DEPTH = 0.11;
+
+/**
+ * Rods of the trellis, as capsules. The renderer draws exactly these.
+ * Five uprights fan out from the pot; the three inner ones stand in the soil, the outer two start at the first rail.
+ */
 export function trellisBars(): Capsule[] {
   const W = WORLD, z = W.trellisZ, out: Capsule[] = [];
-  const xs = [-1, -0.5, 0, 0.5, 1].map((u) => u * W.trellisHalfW);
-  for (const x of xs) out.push({ a: [x, W.shelfY, z], b: [x, archY(x), z], r: W.barR, tag: TRELLIS_TAG, kind: CapKind.bar });
-  for (const y of [0.13, 0.37, 0.61]) out.push({ a: [-W.trellisHalfW, y, z], b: [W.trellisHalfW, y, z], r: W.barR * 0.85, tag: TRELLIS_TAG, kind: CapKind.bar });
-  out.push({ a: [-W.trellisHalfW, W.trellisSpringY, z], b: [W.trellisHalfW, W.trellisSpringY, z], r: W.barR * 0.85, tag: TRELLIS_TAG, kind: CapKind.bar });
+  const rails = [0.13, 0.37, 0.61];
+  const push = (a: Vec3, b: Vec3, r: number): void => {
+    out.push({ a, b, r, tag: TRELLIS_TAG, kind: CapKind.bar });
+  };
+  for (const u of [-1, -0.5, 0, 0.5, 1]) {
+    const y0 = Math.abs(u) > 0.75 ? rails[0]! : -TRELLIS_FOOT_DEPTH;
+    // the fan is a gentle curve, laid out in short straight pieces; above it the upright runs straight to the arch
+    const ys: number[] = [y0];
+    for (let k = 1; k <= 8; k++) {
+      const y = (k / 8) * W.trellisSpreadY;
+      if (y > y0 + 0.01) ys.push(y);
+    }
+    ys.push(archY(u * W.trellisHalfW));
+    for (let k = 0; k + 1 < ys.length; k++) push([u * trellisHalfWAt(ys[k]!), ys[k]!, z], [u * trellisHalfWAt(ys[k + 1]!), ys[k + 1]!, z], W.barR);
+  }
+  for (const y of rails) push([-trellisHalfWAt(y), y, z], [trellisHalfWAt(y), y, z], W.barR * 0.85);
+  push([-W.trellisHalfW, W.trellisSpringY, z], [W.trellisHalfW, W.trellisSpringY, z], W.barR * 0.85);
   const n = 14;
   for (let i = 0; i < n; i++) {
     const x0 = W.trellisHalfW * Math.cos(Math.PI * (i / n)), x1 = W.trellisHalfW * Math.cos(Math.PI * ((i + 1) / n));
-    out.push({ a: [x0, archY(x0), z], b: [x1, archY(x1), z], r: W.barR, tag: TRELLIS_TAG, kind: CapKind.bar });
+    push([x0, archY(x0), z], [x1, archY(x1), z], W.barR);
   }
   return out;
 }
@@ -79,14 +110,12 @@ export function potOuterAt(y: number): number {
 
 /**
  * How far a sphere (centre p, radius r) intrudes into the fixed solids:
- * soil, pot wall, saucer, shelf, back wall. 0 when clear.
+ * soil, pot wall, saucer, pedestal top. 0 when clear.
  */
 export function solidPenetration(p: Vec3, r: number): number {
   const W = WORLD;
   let pen = 0;
   const rho = Math.hypot(p[0], p[2]);
-  // back wall
-  pen = Math.max(pen, W.wallZ + 0.01 + r - p[2]);
   if (p[1] >= W.potRimY && p[1] - r < W.potRimY) {
     // above the pot, reaching down onto its rim: the rim is a flat ring between the inner and outer edges
     const inner = W.potTopR - W.potWall, outer = W.potTopR + W.potLip;
@@ -108,16 +137,16 @@ export function solidPenetration(p: Vec3, r: number): number {
   }
   // saucer
   if (p[1] - r < W.shelfY + W.saucerH && rho < W.saucerR + r) pen = Math.max(pen, Math.min(W.shelfY + W.saucerH - (p[1] - r), W.saucerR + r - rho));
-  // shelf top
-  if (Math.abs(p[0]) < W.shelfHalfW + r && p[2] > W.shelfBack - r && p[2] < W.shelfFront + r && p[1] > W.shelfY - 0.03) pen = Math.max(pen, W.shelfY - (p[1] - r));
+  // pedestal top
+  if (rho < W.pedestalR + r && p[1] > W.shelfY - 0.03) pen = Math.max(pen, W.shelfY - (p[1] - r));
   return Math.max(0, pen);
 }
 
-/** Height of the surface an object would rest on at (x,z): soil, shelf, or null if nothing is there. */
+/** Height of the surface an object would rest on at (x,z): soil, pedestal top, or null if nothing is there. */
 export function restingSurface(x: number, z: number, r: number): number | null {
   const W = WORLD;
   const rho = Math.hypot(x, z);
   if (rho + r < W.potTopR - W.potWall - 0.004) return W.soilY + W.soilMound;
-  if (rho - r > W.saucerR + 0.004 && Math.abs(x) + r < W.shelfHalfW && z - r > W.shelfBack + 0.02 && z + r < W.shelfFront) return W.shelfY;
+  if (rho - r > W.saucerR + 0.004 && rho + r < W.pedestalR - 0.004) return W.shelfY;
   return null;
 }

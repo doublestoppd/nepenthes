@@ -1,8 +1,8 @@
-// The three.js stage: renderer, room, lights, plant view, camera, ambient life.
+// The three.js stage: renderer, open scene (pedestal, pot, trellis, lamp), lights, plant view, camera, ambient life.
 //
 // Budget (decided up front, for 60 fps on a recent phone with a mature plant):
-//   draw calls  <= 40 colour + <= 12 shadow    (plant = 4, room ~ 18, life = 3)
-//   triangles   <= 300k plant (x2 with the shadow pass), ~25k room
+//   draw calls  <= 40 colour + <= 12 shadow    (plant = 4, scene ~ 10, life = 3)
+//   triangles   <= 300k plant (x2 with the shadow pass), ~15k scene
 //   shadows     one 4096 x 4096 map, one directional light
 //   pixels      device pixel ratio capped at 2, no post-processing passes
 import * as THREE from 'three';
@@ -261,7 +261,7 @@ export class Stage {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
     quad.frustumCulled = false;
     this.postScene.add(quad);
-    this.room = buildRoom(this.renderer.capabilities.getMaxAnisotropy());
+    this.room = buildRoom();
     this.scene.add(this.room.group, this.plant.group, this.life.group);
     this.overlayScene.add(this.life.overlay);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
@@ -300,25 +300,26 @@ export class Stage {
     if (this.started) this.draw();
   }
 
-  /** Fit the pan/zoom limits to the plant's current height. */
+  /** Fit the camera's limits to the plant's current size (its reach is taken all round, since the camera circles it). */
   setPlantBounds(st: PlantState, t: number): void {
     let top = 0.35, tipY = 0.2, wide = 0.2;
     for (const a of st.axes) for (const n of a.nodes) {
       if (n.bornAt > t) continue;
       if (n.pos[1] > top) top = n.pos[1];
       tipY = Math.max(tipY, n.pos[1]);
-      wide = Math.max(wide, Math.abs(n.pos[0]));
+      wide = Math.max(wide, Math.hypot(n.pos[0], n.pos[2]));
       const l = n.leaf;
       if (l && l.bornAt <= t && l.shedAt > t) {
         const k = Math.min(1, (t - l.bornAt) / Math.max(1, l.growDays));
         tipY = Math.max(tipY, l.anchor[1] + l.dir[1] * l.shape.length * k);
-        wide = Math.max(wide, Math.abs(l.anchor[0] + l.dir[0] * l.shape.length * k));
+        wide = Math.max(wide, Math.hypot(l.anchor[0] + l.dir[0] * l.shape.length * k, l.anchor[2] + l.dir[2] * l.shape.length * k));
       }
     }
-    // the whole-plant view frames the plant and its pot, not the room; a little of the widest leaves may run off
+    // the whole-plant view frames the plant, its pot and the top of the pedestal; a little of the widest leaves may run off
     const hw = Math.max(0.3, wide * 0.9 + 0.03);
-    this.rig.home = { minX: -hw, maxX: hw, minY: WORLD.shelfY - 0.07, maxY: Math.max(0.5, tipY + 0.1) };
-    this.rig.bounds = { minX: -0.62, maxX: 0.62, minY: WORLD.floorY - 0.04, maxY: Math.max(1.6, top + 0.3) };
+    this.rig.home = { minX: -hw, maxX: hw, minY: WORLD.shelfY - 0.12, maxY: Math.max(0.5, tipY + 0.1) };
+    this.rig.bounds = { minX: -0.7, maxX: 0.7, minY: WORLD.floorY - 0.04, maxY: Math.max(1.6, top + 0.3) };
+    this.rig.floorY = WORLD.floorY;
     this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: Math.max(0.3, top + 0.05) };
   }
 
@@ -335,8 +336,6 @@ export class Stage {
     const sweep = Math.cos((Math.PI * (h - 6)) / 12);
     const sun = new THREE.Vector3(-sweep * 0.75, Math.max(elev, -0.2) * 0.85 + 0.08, -0.8).normalize();
     const sunCol = lerpC(C(0xfff3df), C(0xff9d52), warm, new THREE.Color()).multiplyScalar(day);
-    this.room.roomUniforms.uSunDir.value.copy(sun);
-    this.room.roomUniforms.uSunCol.value.copy(sunCol).multiplyScalar(5);
     // key light from the room side: carries the shadows
     const az = (this.look.lightAz * Math.PI) / 180, el = (this.look.lightEl * Math.PI) / 180;
     const kd = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
@@ -364,31 +363,16 @@ export class Stage {
     // by day the lamp only tops up from above; at full strength it fills the shadows the sun makes
     this.lampLight.intensity = 0.75 * lampOn + 4.2 * evening;
     lerpC(C(0xffe2c0), C(0xffb46a), evening, this.lampLight.color);
-    this.room.glow.value = evening;
     this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn + 0.5 * evening;
     this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn + 1.6 * evening, 0.12 + 2.2 * lampOn + 1.0 * evening, 0.14 + 1.7 * lampOn + 0.45 * evening);
     // sky
     const s = this.room.sky;
-    lerpC(C(0x070b18), lerpC(C(0x3f86d8), C(0x5a6fb0), warm, T), day, s.uTop.value);
-    lerpC(C(0x111a30), lerpC(C(0xcfe4f6), C(0xffb680), warm, T), day, s.uHorizon.value);
-    lerpC(C(0x06090c), lerpC(C(0x4d7c3a), C(0x4a4a2c), warm, T), day, s.uGround.value);
-    // the view outside is held a little under the plant by day, so the plant is the brightest thing in the frame
-    const outside = 1 - 0.24 * day;
-    s.uTop.value.multiplyScalar(outside);
-    s.uHorizon.value.multiplyScalar(outside);
-    s.uGround.value.multiplyScalar(outside);
-    s.uNight.value = 1 - day;
-    s.uTime.value = this.time;
-    // a little haze in the humid air: far things sit back
-    lerpC(C(0x0a0d14), lerpC(C(0xb9c7c2), C(0xd9a98a), warm, T), day, this.fog.color);
-    const k = 2.2 / Math.max(0.2, -sun.z);
-    if (day > 0.02) {
-      s.uSunPos.value.set(sun.x * k, sun.y * k - 0.6);
-      s.uSunGlow.value.copy(sunCol).multiplyScalar(0.55);
-    } else {
-      s.uSunPos.value.set(1.2, 1.4);
-      s.uSunGlow.value.setRGB(0.32, 0.36, 0.45);
-    }
+    // the open space round the set: a quiet backdrop, darker overhead, that the plant stands out against by day and
+    // that falls to near black at night so the lamp makes a pool of light
+    lerpC(C(0x04060b), lerpC(C(0x5f7486), C(0x6b6a80), warm, T), day, s.uTop.value);
+    lerpC(C(0x0a0d14), lerpC(C(0xa9b3b1), C(0xc9a58c), warm, T), day, s.uHorizon.value);
+    lerpC(C(0x050608), lerpC(C(0x6e6c67), C(0x75665a), warm, T), day, s.uGround.value);
+    this.fog.color.copy(s.uHorizon.value);
     // plant shader lights (view space)
     const u = this.plant.mats.uniforms;
     const view = this.rig.camera.matrixWorldInverse;
@@ -400,7 +384,8 @@ export class Stage {
     // dapple is laid out across the sun's direction, so it falls on the plant as a cast pattern would
     u.uDapX.value.set(kd.z, 0, -kd.x).normalize();
     u.uDapY.value.crossVectors(kd, u.uDapX.value).normalize();
-    u.uDapple.value = 0.5 * day;
+    // (no window now, so nothing casts a dappled pattern)
+    u.uDapple.value = 0;
     u.uDapT.value = this.time;
     this.wet = Math.max(0, this.wet - Math.max(0, this.time - this.lastWetT) / 45);
     this.lastWetT = this.time;
@@ -438,8 +423,16 @@ export class Stage {
     u.uDry.value = this.dryNow;
     this.applyTimeOfDay();
     // the lamp sways a few millimetres
-    this.room.lamp.rotation.z = 0.012 * Math.sin(this.time * 0.9);
-    this.room.lamp.rotation.x = 0.008 * Math.sin(this.time * 0.63 + 1);
+    // (on its long cord a small angle is already a few centimetres at the shade)
+    // seen from above the lamp would hide the plant under it, so it fades away as the camera climbs past it
+    const lampFade = 1 - sstep(this.room.lampPos.y - 0.1, this.room.lampPos.y + 0.45, this.rig.camera.position.y);
+    this.room.lamp.visible = lampFade > 0.01;
+    this.room.lamp.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) (m.material as THREE.Material).opacity = lampFade;
+    });
+    this.room.lamp.rotation.z = 0.0028 * Math.sin(this.time * 0.9);
+    this.room.lamp.rotation.x = 0.0019 * Math.sin(this.time * 0.63 + 1);
     const hover: THREE.Vector3[] = [];
     for (const s of this.plant.spots.values()) if (viewTime > s.pitcher.openAt && viewTime < s.pitcher.dieAt) hover.push(new THREE.Vector3(...s.anchors.mouth));
     this.life.update(dt, this.time, hover, this.daylight);
@@ -477,8 +470,8 @@ export class Stage {
     (u.uPx!.value as THREE.Vector2).set(1 / size.x, 1 / size.y);
     u.uNear!.value = cam.near;
     u.uFar!.value = cam.far;
-    // focus on the plant, which stands at the origin: everything on it stays sharp, the room behind falls away
-    u.uFocus!.value = Math.max(0.05, cam.position.z);
+    // focus on the point the camera circles: the plant stays sharp, the ground far behind falls away
+    u.uFocus!.value = Math.max(0.05, this.rig.distance);
     u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
     u.uH!.value = size.y;
     u.uLens!.value = lens ? 1 : 0;

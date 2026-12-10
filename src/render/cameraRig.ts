@@ -1,4 +1,5 @@
-// Front-facing camera: pan (drag) and zoom (wheel / pinch) only, with limits.
+// Orbit camera: it circles the plant freely. One finger (or the mouse) turns it, pinch or wheel zooms, two fingers
+// (or the right mouse button, or shift) slide the view. Limits keep the plant in sight and the camera above the ground.
 import * as THREE from 'three';
 
 export interface ViewBounds {
@@ -8,20 +9,39 @@ export interface ViewBounds {
   maxY: number;
 }
 
+interface View {
+  /** point looked at */
+  x: number;
+  y: number;
+  z: number;
+  /** distance from it */
+  d: number;
+  /** angle round the plant, 0 = from the front; and above the horizontal */
+  yaw: number;
+  pitch: number;
+}
+
+const PITCH_MIN = -0.5, PITCH_MAX = 1.2;
+/** the whole-plant view looks very slightly down */
+const HOME_PITCH = 0.06;
+
 export class CameraRig {
-  readonly camera = new THREE.PerspectiveCamera(30, 1, 0.05, 40);
-  /** current and goal: centre of view and distance from the focus plane */
-  private cur = { x: 0, y: 0.1, d: 4, z: 0 };
-  private goal = { x: 0, y: 0.1, d: 4, z: 0 };
+  readonly camera = new THREE.PerspectiveCamera(30, 1, 0.05, 80);
+  private cur: View = { x: 0, y: 0.1, z: 0, d: 4, yaw: 0, pitch: HOME_PITCH };
+  private goal: View = { ...this.cur };
+  /** The widest the view may get: this box (taken as wide in depth as it is across) always fits at full zoom-out. */
   bounds: ViewBounds = { minX: -0.6, maxX: 0.6, minY: -1.05, maxY: 1.4 };
   /** The box the whole-plant view fits: the plant and its pot. Without one, the whole of bounds is shown. */
   home: ViewBounds | null = null;
   readonly minDist = 0.3;
-  /** Where the centre of the view may be. */
+  /** Where the point looked at may be (as far in depth as across). */
   focusBox: ViewBounds = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: 1.2 };
+  /** the camera never goes below this height */
+  floorY = -1;
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch = 0;
   private moved = 0;
+  private panning = false;
   onTap: ((x: number, y: number) => void) | null = null;
   onUserMove: (() => void) | null = null;
 
@@ -32,10 +52,15 @@ export class CameraRig {
     el.addEventListener('pointerup', this.up);
     el.addEventListener('pointercancel', this.up);
     el.addEventListener('lostpointercapture', this.up);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => { this.pointers.clear(); this.pinch = 0; });
     el.addEventListener('wheel', this.wheel, { passive: false });
   }
 
+  /** Distance from the camera to the point it looks at. */
+  get distance(): number {
+    return this.cur.d;
+  }
   private tanHalf(): number {
     return Math.tan((this.camera.fov * Math.PI) / 360);
   }
@@ -46,23 +71,16 @@ export class CameraRig {
     return Math.max(h / (2 * this.tanHalf()), w / (2 * this.tanHalf() * this.camera.aspect));
   }
   private clampGoal(): void {
-    const g = this.goal, b = this.bounds;
-    const dmax = this.maxDist();
-    g.d = Math.min(dmax, Math.max(this.minDist, g.d));
-    const halfH = g.d * this.tanHalf(), halfW = halfH * this.camera.aspect;
-    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-    const m = 1.07;
-    // the view rectangle must stay inside the (slightly enlarged) bounds
-    const rx = Math.max(0, ((b.maxX - b.minX) * m) / 2 - halfW + 0.04), ry = Math.max(0, ((b.maxY - b.minY) * m) / 2 - halfH + 0.04);
-    g.x = Math.min(cx + rx, Math.max(cx - rx, g.x));
-    g.y = Math.min(cy + ry, Math.max(cy - ry, g.y));
-    // and its centre must stay on the plant and stand, so a close view cannot wander onto bare wall or floor
-    const f = this.focusBox;
+    const g = this.goal, f = this.focusBox, b = this.bounds;
+    g.d = Math.min(this.maxDist(), Math.max(this.minDist, g.d));
+    g.pitch = Math.min(PITCH_MAX, Math.max(PITCH_MIN, g.pitch));
+    // the point looked at stays on the plant and its pedestal
     g.x = Math.min(f.maxX, Math.max(f.minX, g.x));
-    g.y = Math.min(Math.max(f.maxY, cy - ry), Math.max(Math.min(f.minY, cy + ry), g.y));
-    // ease the focus depth back to the plant's centre plane as the view widens
-    const k = Math.min(1, Math.max(0, (g.d - 0.6) / 1.2));
-    g.z = g.z * (1 - k);
+    g.z = Math.min(f.maxX, Math.max(f.minX, g.z));
+    g.y = Math.min(Math.max(f.maxY, b.minY), Math.max(f.minY, g.y));
+    // and the camera stays above the ground: looking up from low down is fine, from under the floor is not
+    const low = (this.floorY + 0.06 - g.y) / g.d;
+    if (low > -1 && Math.sin(g.pitch) < low) g.pitch = Math.asin(Math.min(1, low));
   }
 
   resize(w: number, h: number): void {
@@ -71,32 +89,53 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
     this.clampGoal();
   }
-  /** Distance and centre height of the whole-plant view: the plant box fitted between the title and the buttons. */
+  /** Centre and distance of the whole-plant view: the plant box fitted between the title and the buttons. */
   private homeView(): { x: number; y: number; d: number } {
     const b = this.bounds, h = this.home;
-    if (!h) return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, d: this.maxDist() };
+    if (!h) return { x: 0, y: (b.minY + b.maxY) / 2, d: this.maxDist() };
     const top = 0.08, bottom = this.camera.aspect < 0.8 ? 0.17 : 0.11, m = 1.06;
     const viewH = Math.max(((h.maxY - h.minY) * m) / (1 - top - bottom), ((h.maxX - h.minX) * m) / this.camera.aspect);
     const d = Math.min(this.maxDist(), viewH / (2 * this.tanHalf()));
     const shown = 2 * d * this.tanHalf();
-    return { x: (h.minX + h.maxX) / 2, y: (h.minY + h.maxY) / 2 - ((bottom - top) / 2) * shown, d };
+    return { x: 0, y: (h.minY + h.maxY) / 2 - ((bottom - top) / 2) * shown, d };
   }
-  /** Whole-plant view. */
-  frameAll(immediate = false): void {
-    this.goal = { ...this.homeView(), z: 0 };
+  /**
+   * Whole-plant view. The angle the user has turned to is kept (the plant is framed from wherever they are looking)
+   * unless `front` asks for the view from the front.
+   */
+  frameAll(immediate = false, front = false): void {
+    const h = this.homeView();
+    this.goal.x = h.x;
+    this.goal.y = h.y;
+    this.goal.z = 0;
+    this.goal.d = h.d;
+    if (front || immediate) {
+      // turn back the short way round
+      this.cur.yaw = Math.atan2(Math.sin(this.cur.yaw), Math.cos(this.cur.yaw));
+      this.goal.yaw = 0;
+      this.goal.pitch = HOME_PITCH;
+    }
     this.clampGoal();
     if (immediate) this.cur = { ...this.goal };
   }
-  /** Close view of a point (a pitcher). */
+  /** Close view of a point (a pitcher), from the side of the plant it is on. */
   focus(p: THREE.Vector3, size: number): void {
     const d = Math.max(this.minDist, (size * 1.25) / this.tanHalf() / Math.min(1, this.camera.aspect));
-    this.goal = { x: p.x, y: p.y, d, z: p.z };
+    const g = this.goal;
+    g.x = p.x;
+    g.y = p.y;
+    g.z = p.z;
+    g.d = d;
+    if (Math.hypot(p.x, p.z) > 0.03) {
+      const want = Math.atan2(p.x, p.z);
+      g.yaw = this.cur.yaw + Math.atan2(Math.sin(want - this.cur.yaw), Math.cos(want - this.cur.yaw));
+    }
+    g.pitch = 0.12;
     this.clampGoal();
-    this.goal.z = p.z;
   }
-  /** Set the view directly (centre and distance as a fraction of the widest view). */
-  setView(x: number, y: number, frac: number): void {
-    this.goal = { x, y, d: this.maxDist() * frac, z: 0 };
+  /** Set the view directly: point looked at (on the centre plane), distance as a fraction of the widest, angles in degrees. */
+  setView(x: number, y: number, frac: number, yawDeg = 0, pitchDeg = (HOME_PITCH * 180) / Math.PI): void {
+    this.goal = { x, y, z: 0, d: this.maxDist() * frac, yaw: (yawDeg * Math.PI) / 180, pitch: (pitchDeg * Math.PI) / 180 };
     this.clampGoal();
     this.cur = { ...this.goal };
   }
@@ -109,17 +148,25 @@ export class CameraRig {
 
   update(dt: number): void {
     const k = 1 - Math.exp(-dt * 9);
-    if (!(this.goal.d > 0) || !Number.isFinite(this.goal.x + this.goal.y + this.goal.z)) this.frameAll();
-    if (!(this.cur.d > 0) || !Number.isFinite(this.cur.x + this.cur.y + this.cur.z)) this.cur = { ...this.goal };
+    const ok = (v: View): boolean => v.d > 0 && Number.isFinite(v.x + v.y + v.z + v.yaw + v.pitch);
+    if (!ok(this.goal)) {
+      this.goal = { x: 0, y: 0.1, z: 0, d: 4, yaw: 0, pitch: HOME_PITCH };
+      this.frameAll();
+    }
+    if (!ok(this.cur)) this.cur = { ...this.goal };
     const c = this.cur, g = this.goal;
     c.x += (g.x - c.x) * k;
     c.y += (g.y - c.y) * k;
     c.z += (g.z - c.z) * k;
+    c.yaw += (g.yaw - c.yaw) * k;
+    c.pitch += (g.pitch - c.pitch) * k;
     c.d *= Math.exp(Math.log(g.d / c.d) * k);
-    this.camera.position.set(c.x, c.y, c.z + c.d);
-    this.camera.rotation.set(0, 0, 0);
+    const cp = Math.cos(c.pitch);
+    this.camera.position.set(c.x + c.d * Math.sin(c.yaw) * cp, c.y + c.d * Math.sin(c.pitch), c.z + c.d * Math.cos(c.yaw) * cp);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(c.x, c.y, c.z);
     this.camera.near = Math.max(0.03, c.d * 0.12);
-    this.camera.far = c.d + 14;
+    this.camera.far = c.d + 60;
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
   }
@@ -127,22 +174,34 @@ export class CameraRig {
   private worldPerPixel(): number {
     return (2 * this.goal.d * this.tanHalf()) / this.el.clientHeight;
   }
-  private zoomAt(factor: number, px: number, py: number): void {
-    const r = this.el.getBoundingClientRect();
-    const g = this.goal;
-    const ox = (px - r.left - r.width / 2) * this.worldPerPixel(), oy = -(py - r.top - r.height / 2) * this.worldPerPixel();
-    const before = g.d;
-    g.d = Math.min(this.maxDist(), Math.max(this.minDist, g.d * factor));
-    const s = 1 - g.d / before;
-    g.x += ox * s;
-    g.y += oy * s;
+  private zoomBy(factor: number): void {
+    this.goal.d = Math.min(this.maxDist(), Math.max(this.minDist, this.goal.d * factor));
+    this.clampGoal();
+    this.onUserMove?.();
+  }
+  private turn(dx: number, dy: number): void {
+    // a drag across the screen is about a full turn
+    const s = (Math.PI * 1.6) / Math.max(320, this.el.clientWidth);
+    this.goal.yaw -= dx * s;
+    this.goal.pitch += dy * s;
+    this.clampGoal();
+    this.onUserMove?.();
+  }
+  /** Slide the point looked at across the screen plane. */
+  private slide(dx: number, dy: number): void {
+    const w = this.worldPerPixel(), g = this.goal;
+    const cy = Math.cos(g.yaw), sy = Math.sin(g.yaw), sp = Math.sin(g.pitch), cp = Math.cos(g.pitch);
+    // screen right and screen up, in the world
+    g.x -= dx * w * cy - dy * w * -sp * sy;
+    g.z -= dx * w * -sy - dy * w * -sp * cy;
+    g.y += dy * w * cp;
     this.clampGoal();
     this.onUserMove?.();
   }
   private wheel = (e: WheelEvent): void => {
     e.preventDefault();
     const dy = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
-    this.zoomAt(Math.exp(Math.max(-120, Math.min(120, dy)) * 0.0016), e.clientX, e.clientY);
+    this.zoomBy(Math.exp(Math.max(-120, Math.min(120, dy)) * 0.0016));
   };
   private down = (e: PointerEvent): void => {
     // A finger whose release was never reported (it ended over a button, or the browser took the gesture) must not be
@@ -150,7 +209,10 @@ export class CameraRig {
     if (e.isPrimary) { this.pointers.clear(); this.pinch = 0; }
     try { this.el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (this.pointers.size === 1) this.moved = 0;
+    if (this.pointers.size === 1) {
+      this.moved = 0;
+      this.panning = e.button === 2 || e.button === 1 || e.shiftKey;
+    }
     if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       this.pinch = Math.hypot(a!.x - b!.x, a!.y - b!.y);
@@ -166,22 +228,21 @@ export class CameraRig {
     if (this.pointers.size === 1) {
       this.moved += Math.abs(dx) + Math.abs(dy);
       if (this.moved > 6) {
-        const w = this.worldPerPixel();
-        this.goal.x -= dx * w;
-        this.goal.y += dy * w;
-        this.clampGoal();
-        this.onUserMove?.();
+        if (this.panning) this.slide(dx, dy);
+        else this.turn(dx, dy);
       }
     } else if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const d = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-      if (this.pinch > 8 && d > 8) this.zoomAt(Math.min(1.5, Math.max(0.67, this.pinch / d)), (a!.x + b!.x) / 2, (a!.y + b!.y) / 2);
+      if (this.pinch > 8 && d > 8) this.zoomBy(Math.min(1.5, Math.max(0.67, this.pinch / d)));
       this.pinch = d;
+      // two fingers moving together slide the view (each finger's move counts for half)
+      this.slide(dx / 2, dy / 2);
     }
   };
   private up = (e: PointerEvent): void => {
     const had = this.pointers.delete(e.pointerId);
-    if (had && this.pointers.size === 0 && this.moved <= 6 && e.type === 'pointerup') this.onTap?.(e.clientX, e.clientY);
+    if (had && this.pointers.size === 0 && this.moved <= 6 && e.type === 'pointerup' && e.button === 0) this.onTap?.(e.clientX, e.clientY);
     if (this.pointers.size < 2) this.pinch = 0;
   };
 }

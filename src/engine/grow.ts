@@ -403,7 +403,7 @@ function clearTendril(pts: Vec3[], r: number, col: Colliders, ownPitcher: { c: V
     return push;
   };
   const midOf = (a: Vec3, b: Vec3): Vec3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-  for (let it = 0; it < 30; it++) {
+  for (let it = 0; it < 70; it++) {
     if (it > 0) {
       // keep the line fair where it was pushed about
       for (let k = 1; k < n - 1; k++) {
@@ -445,6 +445,17 @@ function barInReach(T: Vec3, B: Vec3, spare: number): { bar: Capsule; Q: Vec3 } 
     const q = closestOnSeg(M, b.a, b.b);
     const cost = dist(T, q) + dist(q, B);
     if (cost < bestCost && dist(T, q) > 0.025 && dist(q, B) > 0.03) {
+      // not at a joint: where another bar crosses this one there is no room for a coil
+      const ax = norm(sub(b.b, b.a));
+      let joint = false;
+      for (const o of BARS) {
+        if (o === b || Math.abs(dot(norm(sub(o.b, o.a)), ax)) > 0.95) continue;
+        if (dist(q, closestOnSeg(q, o.a, o.b)) < 0.024) {
+          joint = true;
+          break;
+        }
+      }
+      if (joint) continue;
       bestCost = cost;
       out = { bar: b, Q: q };
     }
