@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, potRadiusAt, trellisBars } from '../engine/world';
+import { buildDecor } from './decor';
 
 const W = WORLD;
 const NOISE = 'float th(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }\nfloat tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(th(i), th(i + vec2(1, 0)), f.x), mix(th(i + vec2(0, 1)), th(i + vec2(1, 1)), f.x), f.y); }\nfloat gH; float gR;\nvec3 bumpN(vec3 N, vec3 vp, float h) { vec3 dpx = dFdx(vp), dpy = dFdy(vp); float dhx = dFdx(h), dhy = dFdy(h); vec3 r1 = cross(dpy, N), r2 = cross(N, dpx); float det = dot(dpx, r1); return normalize(abs(det) * N - sign(det) * (dhx * r1 + dhy * r2)); }';
@@ -298,6 +299,8 @@ export interface Room {
   lampGlow: THREE.MeshStandardMaterial;
   bulb: THREE.MeshBasicMaterial;
   wallMat: THREE.MeshStandardMaterial;
+  /** fairy lights and candle: 0 = out, 1 = lit */
+  glow: { value: number };
   roomUniforms: RoomUniforms;
   sky: SkyUniforms;
   /** world position of the lamp's light source at rest */
@@ -323,7 +326,7 @@ export function buildRoom(): Room {
   group.add(floor);
 
   // back wall with the arched opening
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x8f9a8c, roughness: 0.93 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xcdb99c, roughness: 0.93 });
   const shape = new THREE.Shape();
   shape.moveTo(-hwRoom, W.floorY);
   shape.lineTo(hwRoom, W.floorY);
@@ -379,7 +382,8 @@ export function buildRoom(): Room {
   };
   casing(hw + 0.045, 0.05, W.wallZ + 0.012, 0.03);
   casing(hw + 0.002, 0.02, W.wallZ - 0.03, 0.1);
-  wood.push(box(hw * 2 + 0.26, 0.035, 0.17, 0, sill - 0.017, W.wallZ + 0.04));
+  // a deep sill: room for a cat
+  wood.push(box(hw * 2 + 0.26, 0.035, 0.24, 0, sill - 0.017, W.wallZ + 0.075));
   wood.push(box(hw * 2 + 0.2, 0.05, 0.03, 0, sill - 0.06, W.wallZ + 0.012));
   // skirting boards and cornice
   wood.push(box(hwRoom * 2, 0.11, 0.022, 0, W.floorY + 0.055, W.wallZ + 0.011));
@@ -574,7 +578,7 @@ void main() {
   const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.02, 20), dark);
   rose.position.y = -0.01;
   const sp: THREE.Vector2[] = [new THREE.Vector2(0.02, 0), new THREE.Vector2(0.03, -0.02), new THREE.Vector2(0.06, -0.05), new THREE.Vector2(0.135, -0.1), new THREE.Vector2(0.165, -0.13), new THREE.Vector2(0.17, -0.138)];
-  const lampGlow = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, roughness: 0.5, metalness: 0.5, side: THREE.DoubleSide, emissive: 0xffd9a0, emissiveIntensity: 0.4 });
+  const lampGlow = new THREE.MeshStandardMaterial({ color: 0xd9c8a8, roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide, emissive: 0xffd9a0, emissiveIntensity: 0.4 });
   const shade = new THREE.Mesh(new THREE.LatheGeometry(sp, 40), lampGlow);
   shade.position.y = -(drop - 0.1);
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.05, 12), dark);
@@ -585,5 +589,8 @@ void main() {
   lamp.add(cord, rose, shade, cap, bulbMesh);
   group.add(lamp);
 
-  return { group, lamp, lampGlow, bulb, wallMat, roomUniforms, sky, lampPos: new THREE.Vector3(lampX, shadeY - 0.1, lampZ) };
+  const decor = buildDecor(sill + 0.0005, W.wallZ + 0.195);
+  group.add(decor.group);
+
+  return { group, lamp, lampGlow, bulb, wallMat, glow: decor.glow, roomUniforms, sky, lampPos: new THREE.Vector3(lampX, shadeY - 0.1, lampZ) };
 }

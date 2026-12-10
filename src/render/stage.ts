@@ -283,9 +283,13 @@ export class Stage {
     this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
-    this.lampLight.intensity = 1.5 * lampOn;
-    this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn;
-    this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn, 0.12 + 2.2 * lampOn, 0.14 + 1.7 * lampOn);
+    // after dark it stays on low and warm, like a night light, and the fairy lights and the candle come on
+    const evening = 1 - sstep(0.25, 0.7, day);
+    this.lampLight.intensity = 1.5 * lampOn + 1.7 * evening;
+    lerpC(C(0xffe2c0), C(0xffb46a), evening, this.lampLight.color);
+    this.room.glow.value = evening;
+    this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn + 0.5 * evening;
+    this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn + 1.6 * evening, 0.12 + 2.2 * lampOn + 1.0 * evening, 0.14 + 1.7 * lampOn + 0.45 * evening);
     // sky
     const s = this.room.sky;
     lerpC(C(0x070b18), lerpC(C(0x3f86d8), C(0x5a6fb0), warm, T), day, s.uTop.value);
