@@ -81,6 +81,7 @@ float fn(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
 // The cloud the forest stands in. Mist thickens with distance and drifts in slow wisps; the air close round what the
 // camera is looking at stays clear, as it would to someone standing there, so the plant is never lost in it.
 vec3 mist(vec3 col, float z) {
+  if (uFogK <= 0.0) return col;
   vec2 nd = vUv * 2.0 - 1.0;
   vec3 ray = uCamZ + uCamX * nd.x * uTanHalf * uAspect + uCamY * nd.y * uTanHalf;
   float L = z * length(ray);
@@ -455,6 +456,7 @@ export class Stage {
     u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
     u.uH!.value = size.y;
     u.uLens!.value = lens ? 1 : 0;
+    u.uFogK!.value = this.diagNoMist ? 0 : 0.05;
     u.uAspect!.value = cam.aspect;
     u.uTime!.value = this.time;
     (u.uCamPos!.value as THREE.Vector3).copy(cam.position);
@@ -469,6 +471,8 @@ export class Stage {
     this.renderer.autoClear = true;
   }
 
+  /** set by the device measurement to see what the mist costs */
+  diagNoMist = false;
   private readonly samples = 4;
   /** Name of the graphics processor as the browser reports it, and whether it is a software one. */
   readonly gpu: string;

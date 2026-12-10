@@ -110,7 +110,8 @@ export class Game {
     this.stage = new Stage(canvas);
     // ?demo=1&seed=7&day=90&hour=14 shows a pre-grown plant without touching the saved game (used for screenshots)
     const q = new URLSearchParams(location.search);
-    this.demo = q.has('demo');
+    // ?diag=1 runs the device measurement on a throwaway plant (see diag.ts)
+    this.demo = q.has('demo') || q.has('diag');
     if (q.get('lens') === '0') this.stage.look.lens = false;
     if (q.get('reduced') === '1') this.stage.look.reduced = true;
     if (q.get('drama') === '0') this.stage.look.drama = false;
@@ -118,7 +119,7 @@ export class Game {
     let regrown = false;
     if (this.demo) {
       this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);
-      const days = Number(q.get('day') ?? 90);
+      const days = Number(q.get('day') ?? (q.has('diag') ? 110 : 90));
       for (let d = 0; d < days; d++) {
         Object.assign(this.plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
         advance(this.plant, Math.min(1, days - d));
@@ -168,6 +169,7 @@ export class Game {
       this.notice = 'Now growing wild in the cloud forest: your plant was regrown from its seed';
     }
     this.raf = requestAnimationFrame(this.tick);
+    if (q.has('diag')) void import('./diag').then((m) => m.runDiag(this));
   }
 
   dispose(): void {
