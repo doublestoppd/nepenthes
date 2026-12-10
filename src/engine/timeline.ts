@@ -28,10 +28,15 @@ export function tendrilGrow(leaf: LeafOrgan, t: number): number {
 }
 export function pitcherPose(p: PitcherOrgan, t: number): PitcherPose {
   return {
-    grow: clamp01(0.04 + (t - p.startAt) / p.growDays),
+    // drawn from half a day before startAt (see PITCHER_LEAD), growing from nothing
+    grow: clamp01((t - p.startAt + 0.5) / (p.growDays + 0.5)),
     lidOpen: clamp01((t - p.openAt) / LID_OPEN_DAYS),
     wither: clamp01((t - p.dieAt - 2) / PITCHER_SENESCE_DAYS),
   };
+}
+/** 1 for a bud just emerging, falling to 0 a couple of days after the lid has opened: drives colouring up. */
+export function pitcherYouth(p: PitcherOrgan, t: number): number {
+  return 1 - clamp01((t - p.startAt + 0.5) / (p.openAt + 2.5 - p.startAt));
 }
 export function pitcherSenescence(p: PitcherOrgan, t: number): number {
   return clamp01((t - p.dieAt) / PITCHER_SENESCE_DAYS);

@@ -124,13 +124,21 @@ export class PitcherForm {
   readonly profile: number[];
   readonly tiltM: number;
   readonly inflate: number;
+  readonly club: number;
+  readonly closed: number;
   readonly wither: number;
   readonly seed: number;
 
   constructor(readonly shape: PitcherShape, readonly pose: PitcherPose) {
     const g = clamp01(pose.grow);
     const e = g * g * (3 - 2 * g);
-    this.H = shape.height * mix(0.1, 1, e);
+    // A pitcher starts as a nub no longer than the tendril is thick and lengthens from there, so it emerges
+    // from the tendril tip instead of appearing at some small size.
+    const nub = Math.min(shape.height * 0.1, shape.baseRadius * 1.6);
+    this.H = mix(nub, shape.height, e);
+    // the young bud is a slim club, a little fuller than its eventual proportions would give at that size
+    this.closed = 1 - smoothstep(0.15, 0.7, g);
+    this.club = (1 - smoothstep(0.12, 0.55, g)) * clamp01((this.H / shape.baseRadius - 1.6) / 5);
     this.inflate = mix(0.42, 1, smoothstep(0.25, 1, g));
     this.wither = clamp01(pose.wither);
     this.seed = shape.quirk;
@@ -184,7 +192,10 @@ export class PitcherForm {
       const w = this.wither * smoothstep(0.1, 0.9, a + this.wither * 0.6);
       r *= 1 - w * (0.3 + 0.18 * wobble(u, a, this.seed));
     }
-    return Math.max(r, base * 0.999) * this.H;
+    const club = base * (1 + 0.45 * this.club * smoothstep(0, 0.4, a) * (1 - 0.45 * smoothstep(0.7, 1, a)));
+    // a bud is sealed: its top draws in to a blunt point that only widens into a mouth as the pitcher fills out
+    const tip = 1 - 0.7 * this.closed * Math.pow(smoothstep(0.55, 1, a), 1.4);
+    return Math.max(r, base * 0.999, club) * tip * this.H;
   }
   /** Extra axis length (fraction) of the rim at angle theta: oblique mouth plus neck. */
   rimOffset(theta: number): number {
@@ -220,7 +231,7 @@ export class PitcherForm {
     const back = (1 - Math.cos(theta)) * 0.5;
     const unroll = mix(0.3, 1, smoothstep(0.7, 1, this.pose.grow)) * mix(0.75, 1, clamp01(this.pose.lidOpen));
     const neckTaper = 1 - 0.55 * Math.pow(back, 6);
-    return s.periWidth * this.H * (1 + s.periWiden * back) * neckTaper * unroll * (1 - 0.4 * this.wither);
+    return s.periWidth * this.H * (1 + s.periWiden * back) * neckTaper * unroll * (1 - 0.85 * this.closed) * (1 - 0.4 * this.wither);
   }
 }
 

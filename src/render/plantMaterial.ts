@@ -185,7 +185,9 @@ void plantSurface() {
   int row = int(vMeta.x + 0.5);
   float part = floor(vMeta.y + 0.5);
   vec4 t0 = lookTexel(0, row), t1 = lookTexel(1, row), t5 = lookTexel(5, row);
-  float sen = t5.x;
+  float sen = max(t5.x, 0.0);
+  // pitcher rows carry youth as the negative of the same float
+  float pYouth = max(-t5.x, 0.0);
   vec3 brown = vec3(0.105, 0.05, 0.018);
   vec3 straw = vec3(0.42, 0.3, 0.1);
   gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0;
@@ -260,7 +262,7 @@ void plantSurface() {
     gTrans = k > 0.5 && k < 1.5 ? 0.5 : 0.0;
   } else { // pitcher parts
     vec4 t2 = lookTexel(2, row), t3 = lookTexel(3, row), t4 = lookTexel(4, row), t6 = lookTexel(6, row), t7 = lookTexel(7, row);
-    float kind = t0.a, cells = t1.a, seed = t3.a, contrast = t4.a, aspect = t5.w, density = t7.x;
+    float kind = t0.a, cells = t1.a, seed = t3.a, contrast = t4.a * (1.0 - smoothstep(0.2, 0.85, pYouth)), aspect = t5.w, density = t7.x;
     vec2 uvw = vLocal.xy;
     float a = uvw.y;
     float gloss = t5.y;
@@ -328,6 +330,19 @@ void plantSurface() {
       c = t3.rgb * 0.06 + vec3(0.012, 0.016, 0.006);
       gRough = 0.03;
       gRimK = 0.0;
+    }
+    if (pYouth > 0.0 && (part < 3.5 || (part > 4.5 && part < 6.5) || (part > 7.5 && part < 8.5))) {
+      // a bud is plain yellow-green with a tawny down; its own colours come in from the mouth end as it inflates
+      float fz = pnoise(vec2(uvw.x * cells * 9.0, a * 60.0), cells * 9.0);
+      vec3 young = mix(t7.yzw, vec3(0.2, 0.26, 0.045), 0.55);
+      young = mix(young, vec3(0.3, 0.15, 0.05), (0.18 + 0.3 * fz) * smoothstep(0.35, 1.0, pYouth));
+      float yk = smoothstep(0.05, 0.75, pYouth + 0.25 * (1.0 - min(a, 1.0)) * pYouth);
+      c = mix(c, young, yk);
+      gRough = mix(gRough, 0.62, yk);
+    }
+    if (pYouth > 0.0) {
+      // relief is sized for the full-grown pitcher; on a bud a fraction of the size it would be far too coarse
+      gBump *= smoothstep(0.85, 0.15, pYouth);
     }
     float sl = clamp(sen * 2.3 - (1.0 - min(a, 1.0)) * 1.3, 0.0, 1.0);
     float bn = pnoise(vec2(uvw.x * cells * 2.0, a * 9.0), cells * 2.0);

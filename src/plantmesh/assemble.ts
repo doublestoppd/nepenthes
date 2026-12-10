@@ -7,7 +7,7 @@ import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LO
 import { MeshBuilder, Part } from '../geom/mesh';
 import { type PitcherAnchors, PitcherForm, buildPitcher } from '../geom/pitcher';
 import { buildTube, smoothPath } from '../geom/tube';
-import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, pitcherSenescence, tendrilGrow } from '../engine/timeline';
+import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
 import type { Axis, FlowerOrgan, LeafOrgan, PlantState } from '../engine/types';
 
 /** Sway weight of the stem at a point: low near the soil, a little more up the vine. */
@@ -252,7 +252,10 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       setRow(leaf.row, buf);
       const p = leaf.tendril?.pitcher;
       if (p) {
-        encodePitcherLook(p.look, p.shape, pitcherSenescence(p, t), buf);
+        const psen = pitcherSenescence(p, t);
+        encodePitcherLook(p.look, p.shape, psen, buf);
+        // one float carries both ends of a pitcher's life: positive is senescence, negative is youth
+        if (psen <= 0) buf[20] = -pitcherYouth(p, t);
         // the tendril's colour, so the base of the pitcher can grade into it
         buf[29] = lin(tc[0]);
         buf[30] = lin(tc[1]);
