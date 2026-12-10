@@ -283,7 +283,7 @@ export class Stage {
     this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
-    // after dark it stays on low and warm, like a night light, and the fairy lights and the candle come on
+    // after dark it stays on low and warm, like a night light, and the candle is lit
     const evening = 1 - sstep(0.25, 0.7, day);
     this.lampLight.intensity = 1.5 * lampOn + 1.7 * evening;
     lerpC(C(0xffe2c0), C(0xffb46a), evening, this.lampLight.color);

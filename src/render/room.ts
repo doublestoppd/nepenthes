@@ -299,7 +299,7 @@ export interface Room {
   lampGlow: THREE.MeshStandardMaterial;
   bulb: THREE.MeshBasicMaterial;
   wallMat: THREE.MeshStandardMaterial;
-  /** fairy lights and candle: 0 = out, 1 = lit */
+  /** candle: 0 = out, 1 = lit */
   glow: { value: number };
   roomUniforms: RoomUniforms;
   sky: SkyUniforms;
@@ -382,7 +382,6 @@ export function buildRoom(): Room {
   };
   casing(hw + 0.045, 0.05, W.wallZ + 0.012, 0.03);
   casing(hw + 0.002, 0.02, W.wallZ - 0.03, 0.1);
-  // a deep sill: room for a cat
   wood.push(box(hw * 2 + 0.26, 0.035, 0.24, 0, sill - 0.017, W.wallZ + 0.075));
   wood.push(box(hw * 2 + 0.2, 0.05, 0.03, 0, sill - 0.06, W.wallZ + 0.012));
   // skirting boards and cornice
@@ -569,7 +568,7 @@ void main() {
 
   // pendant lamp: hangs from the ceiling above and a little in front of the plant
   const lamp = new THREE.Group();
-  const lampX = 0.0, lampZ = 0.3, shadeY = 1.52;
+  const lampX = 0.0, lampZ = 0.3, shadeY = 1.44;
   lamp.position.set(lampX, W.ceilingY, lampZ);
   const drop = W.ceilingY - shadeY;
   const dark = new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: 0.45, metalness: 0.7 });

@@ -1,6 +1,5 @@
-// Homely furnishings round the plant: curtains, a string of fairy lights, a cat asleep on the window sill, books with a
-// mug and a candle, a rug, a few framed prints. Everything static is merged into one vertex-coloured mesh; the cat is a
-// second (it breathes) and all the small lights are one additive mesh, so the whole lot costs three draw calls.
+// Homely furnishings round the plant: curtains, books with a mug and a candle on the sill, a rug, a few framed prints.
+// Everything is merged into one vertex-coloured mesh, plus one small additive mesh for the candle flame.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD } from '../engine/world';
@@ -9,7 +8,7 @@ const W = WORLD;
 
 export interface Decor {
   group: THREE.Group;
-  /** 0 = the fairy lights and the candle are out, 1 = lit */
+  /** 0 = the candle is out, 1 = lit */
   glow: { value: number };
 }
 
@@ -40,9 +39,6 @@ function boxAt(w: number, h: number, d: number, x: number, y: number, z: number,
   if (ry) g.rotateY(ry);
   g.translate(x, y, z);
   return g;
-}
-function tube(pts: THREE.Vector3[], r: number, segs: number, sides = 6): THREE.BufferGeometry {
-  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), segs, r, sides, false);
 }
 
 /** One gathered curtain, swept back to a tie at the side of the window. side is -1 (left) or 1. */
@@ -88,44 +84,6 @@ function curtain(side: number, top: number, bottom: number): THREE.BufferGeometr
   return out;
 }
 
-/** A cat curled up asleep, head to the right, lying on y = 0 with its middle at the origin. About 0.33 m long. */
-function buildCat(): THREE.BufferGeometry {
-  const fur = 0xd98b3e, cream = 0xf6e3c6, dark = 0x3a2416, pink = 0xe79a93;
-  // tabby bands across the back, fading out toward the belly
-  const tabby = (p: THREE.Vector3): number => 1 - 0.3 * Math.max(0, Math.sin(p.x * 95 + 6 * p.z)) * THREE.MathUtils.smoothstep(p.y, 0.05, 0.11);
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(ball(0.15, 0.072, 0.088, -0.015, 0.07, 0, 32), fur, tabby));
-  parts.push(paint(ball(0.085, 0.07, 0.086, -0.085, 0.074, -0.004, 24), fur, tabby)); // haunch
-  parts.push(paint(ball(0.06, 0.035, 0.06, 0.07, 0.04, 0.03, 16), cream)); // chest
-  // head, resting on the paws
-  const hx = 0.128, hy = 0.066, hz = 0.036;
-  parts.push(paint(ball(0.054, 0.046, 0.05, hx, hy, hz, 24), fur, (p) => 1 - 0.25 * Math.max(0, Math.sin(p.z * 150)) * THREE.MathUtils.smoothstep(p.y, hy + 0.015, hy + 0.04)));
-  parts.push(paint(ball(0.027, 0.02, 0.022, hx + 0.012, hy - 0.016, hz + 0.036, 14), cream)); // muzzle
-  parts.push(paint(ball(0.0055, 0.004, 0.004, hx + 0.014, hy - 0.007, hz + 0.057, 8), pink)); // nose
-  for (const s of [-1, 1]) {
-    const ear = new THREE.ConeGeometry(0.02, 0.036, 10);
-    ear.scale(1, 1, 0.55);
-    ear.rotateZ(-s * 0.32);
-    ear.translate(hx + s * 0.03, hy + 0.05, hz + 0.004);
-    parts.push(paint(ear, fur));
-    const inner = new THREE.ConeGeometry(0.011, 0.022, 8);
-    inner.scale(1, 1, 0.3);
-    inner.rotateZ(-s * 0.32);
-    inner.translate(hx + s * 0.03, hy + 0.045, hz + 0.011);
-    parts.push(paint(inner, pink));
-    // a closed eye: a little downward curve
-    const ex = hx + 0.012 + s * 0.021, ey = hy + 0.004, ez = hz + 0.045 - (s > 0 ? 0.004 : 0);
-    parts.push(paint(tube([new THREE.Vector3(ex - 0.009, ey + 0.002, ez - 0.002), new THREE.Vector3(ex, ey - 0.003, ez + 0.002), new THREE.Vector3(ex + 0.009, ey + 0.002, ez - 0.002)], 0.0016, 8, 5), dark));
-    // front paws tucked under the chin
-    parts.push(paint(ball(0.03, 0.016, 0.02, hx - 0.01 + s * 0.022, 0.016, hz + 0.045, 12), cream));
-  }
-  // tail: round the front of the body, its tip hanging over the edge of the sill
-  const tail = [new THREE.Vector3(-0.15, 0.05, 0.01), new THREE.Vector3(-0.165, 0.03, 0.06), new THREE.Vector3(-0.12, 0.022, 0.095), new THREE.Vector3(-0.05, 0.02, 0.104), new THREE.Vector3(0.01, 0.016, 0.108), new THREE.Vector3(0.04, -0.012, 0.116), new THREE.Vector3(0.048, -0.05, 0.114)];
-  parts.push(paint(tube(tail, 0.017, 40, 10), fur, (p) => (p.y < -0.03 ? 1.25 : 1 - 0.28 * Math.max(0, Math.sin(p.x * 120)))));
-  parts.push(paint(ball(0.017, 0.02, 0.017, 0.048, -0.052, 0.114, 10), cream));
-  return mergeGeometries(parts, false);
-}
-
 function framed(x: number, y: number, w: number, h: number, sprig: number, leafHex: number): THREE.BufferGeometry[] {
   const z = W.wallZ, out: THREE.BufferGeometry[] = [];
   out.push(paint(boxAt(w, h, 0.022, x, y, z + 0.011), 0xb98a5a));
@@ -156,20 +114,6 @@ export function buildDecor(sillY: number, sillFrontZ: number): Decor {
   }
   const rod = new THREE.CylinderGeometry(0.009, 0.009, 2.46, 10).rotateZ(Math.PI / 2).translate(0, top + 0.005, W.wallZ + 0.085);
   parts.push(paint(rod, 0xb08d4f));
-
-  // fairy lights: three swags across the window behind the plant
-  const bulbs: THREE.Vector3[] = [];
-  const hooks = [-0.76, -0.26, 0.26, 0.76], lz = W.wallZ + 0.03, ly = 1.02;
-  for (let h = 0; h + 1 < hooks.length; h++) {
-    const a = hooks[h]!, b = hooks[h + 1]!, sag = h === 1 ? 0.15 : 0.11, pts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 14; i++) {
-      const u = i / 14;
-      pts.push(new THREE.Vector3(a + (b - a) * u, ly - sag * 4 * u * (1 - u), lz));
-    }
-    parts.push(paint(tube(pts, 0.0022, 28, 5), 0x2c3324));
-    for (let i = 1; i < 14; i += 2) bulbs.push(pts[i]!.clone().add(new THREE.Vector3(0, -0.012, 0.004)));
-  }
-  for (const b of bulbs) parts.push(paint(ball(0.0075, 0.0095, 0.0075, b.x, b.y, b.z, 8), 0xf4e3bd));
 
   // on the sill, right: books, a mug and a candle in a jar
   const sy = sillY, bz = sillFrontZ - 0.085;
@@ -205,17 +149,7 @@ export function buildDecor(sillY: number, sillFrontZ: number): Decor {
   mesh.castShadow = mesh.receiveShadow = true;
   group.add(mesh);
 
-  // the cat, asleep on the left of the sill; it breathes
-  const cat = new THREE.Mesh(buildCat(), mat);
-  cat.position.set(-0.55, sillY, sillFrontZ - 0.105);
-  cat.castShadow = cat.receiveShadow = true;
-  cat.onBeforeRender = () => {
-    const t = performance.now() / 1000;
-    cat.scale.set(1, 1 + 0.028 * Math.sin(t * 1.55), 1 + 0.012 * Math.sin(t * 1.55));
-  };
-  group.add(cat);
-
-  // every small light is a camera-facing disc in one additive mesh (the camera never orbits)
+  // the candle flame is a camera-facing disc in an additive mesh (the camera never orbits)
   const glow = { value: 0 }, time = { value: 0 };
   const gp: number[] = [], gu: number[] = [], gk: number[] = [], gi: number[] = [];
   const disc = (c: THREE.Vector3, r: number, kind: number, phase: number): void => {
@@ -227,7 +161,6 @@ export function buildDecor(sillY: number, sillFrontZ: number): Decor {
     }
     gi.push(n, n + 1, n + 2, n, n + 2, n + 3);
   };
-  bulbs.forEach((b, i) => disc(new THREE.Vector3(b.x, b.y, b.z + 0.01), 0.075, 0, i * 2.4));
   disc(new THREE.Vector3(candle.x, candle.y + 0.012, candle.z + 0.002), 0.11, 1, 1.7);
   const gg = new THREE.BufferGeometry();
   gg.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
