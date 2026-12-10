@@ -138,7 +138,7 @@ function addLeafColliders(col: Colliders, leaf: LeafOrgan): void {
 export function pitcherSpheres(shape: PitcherShape, frame: Frame): { c: Vec3; r: number }[] {
   const F = new PitcherForm(shape, { grow: 1, lidOpen: 1, wither: 0 });
   const out: { c: Vec3; r: number }[] = [];
-  for (const v of [0.14, 0.32, 0.5, 0.68, 0.86, 1.02]) out.push({ c: framePoint(frame, F.axis(v)), r: F.radius(Math.min(1, v)) + (v > 0.9 ? shape.periWidth * shape.height * 0.6 : 0) });
+  for (const v of [0.05, 0.14, 0.32, 0.5, 0.68, 0.86, 1.02]) out.push({ c: framePoint(frame, F.axis(v)), r: F.radius(Math.min(1, v)) + (v > 0.9 ? shape.periWidth * shape.height * 0.6 : 0) });
   return out;
 }
 function addPitcherColliders(col: Colliders, p: PitcherOrgan, tag: number): void {
@@ -317,7 +317,7 @@ function makeLeaf(st: PlantState, axis: Axis, k: number, node: StemNode, stemDir
             }
             // other blades and tendrils give way a little, so they only count against the position
             s -= 60 * col.crowding(a, b, r, (t, kd) => (kd !== CapKind.leaf && kd !== CapKind.tendril) || t === tag, 0);
-            const sp = solidPenetration(b, r + 0.002);
+            const sp = Math.max(solidPenetration(b, r + 0.002), solidPenetration([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], r + 0.002), j >= 2 ? solidPenetration(a, r + 0.002) : 0);
             if (sp > 0) {
               s -= 400 * sp;
               if (sp > 0.003) clear = false;
@@ -463,7 +463,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         if (upper) f = [-f[0], 0, -f[2]];
         f = norm(rotateAxis(f, [0, 1, 0], rng.range(-0.45, 0.45)));
         const probe = yawFrame([bx, 0, bz], f);
-        const mid = framePoint(probe, [0, 0, local[2]!.c[2]]);
+        const mid = framePoint(probe, [0, 0, local[3]!.c[2]]);
         let by: number, rest = false;
         if (!upper) {
           const surf = restingSurface(mid[0], mid[2], rmax);
@@ -486,7 +486,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         let bad = false, crowd = 0;
         for (let i = 0; i < sph.length && !bad; i++) {
           const s = sph[i]!;
-          if (solidPenetration(s.c, s.r * 0.92) > 0.0025) bad = true;
+          if (solidPenetration(s.c, s.r) > 0.0015) bad = true;
           if (i + 1 < sph.length) {
             const rr = Math.max(s.r, sph[i + 1]!.r);
             if (col.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.003) > 0 || own.penetration(s.c, sph[i + 1]!.c, rr, () => false, 0.002) > 0) bad = true;

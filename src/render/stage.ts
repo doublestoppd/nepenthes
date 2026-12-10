@@ -22,7 +22,7 @@ export interface LookSettings {
   /** hour 0..24, or null to follow the clock */
   hour: number | null;
 }
-export const DEFAULT_LOOK: LookSettings = { lightAz: -32, lightEl: 48, wind: 1, hour: null };
+export const DEFAULT_LOOK: LookSettings = { lightAz: -58, lightEl: 50, wind: 1, hour: null };
 
 const C = (h: number) => new THREE.Color(h);
 const lerpC = (a: THREE.Color, b: THREE.Color, t: number, out: THREE.Color) => out.copy(a).lerp(b, t);
@@ -71,6 +71,9 @@ export class Stage {
   private back = new THREE.DirectionalLight(0xffffff, 1);
   private lampLight = new THREE.SpotLight(0xffe2c0, 0, 4, 0.75, 0.7, 1.4);
   private time = 0;
+  private lastWetT = 0;
+  /** How wet the plant is, 1 just after misting; dries over most of a minute. */
+  wet = 0;
   daylight = 1;
   hour = 12;
   look: LookSettings = { ...DEFAULT_LOOK };
@@ -151,23 +154,24 @@ export class Stage {
     const az = (this.look.lightAz * Math.PI) / 180, el = (this.look.lightEl * Math.PI) / 180;
     const kd = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     this.key.position.copy(this.key.target.position).addScaledVector(kd, 4);
-    lerpC(C(0x8ea6ff), lerpC(C(0xfff1de), C(0xffb878), warm, T), day, this.key.color);
-    this.key.intensity = 0.42 + 2.8 * day;
+    lerpC(C(0x8ea6ff), lerpC(C(0xffe6c4), C(0xffa862), warm, T), day, this.key.color);
+    // the sun does the work by day: strong, warm and from one side, with little fill, so the plant has a lit and a shaded side
+    this.key.intensity = 0.4 + 4.4 * day;
     // window light from behind: rim and translucency
     this.back.position.copy(this.back.target.position).addScaledVector(sun.clone().setY(Math.max(0.25, sun.y)), 4);
     lerpC(C(0x7f9cff), sunCol.clone().multiplyScalar(1 / Math.max(day, 0.001)), day, this.back.color);
     // most of the window light reaches the plant as translucency and rim (see the plant shader); only a little as plain diffuse,
     // because this light casts no shadows and would flatten the crown
-    const backFull = 0.3 + 1.7 * day;
-    this.back.intensity = 0.12 + 0.5 * day;
-    lerpC(C(0x27365c), lerpC(C(0xdfeaff), C(0xffc9a2), warm, T), day, this.hemi.color);
+    const backFull = 0.3 + 2.5 * day;
+    this.back.intensity = 0.1 + 0.4 * day;
+    lerpC(C(0x27365c), lerpC(C(0xc4d9ff), C(0xf2c4b0), warm, T), day, this.hemi.color);
     lerpC(C(0x0d0f16), C(0x5b4a3a), day, this.hemi.groundColor);
-    this.hemi.intensity = 0.16 + 0.06 * day;
-    this.scene.environmentIntensity = 0.15 + 0.2 * day;
-    this.renderer.toneMappingExposure = 1.25 - 0.3 * day;
+    this.hemi.intensity = 0.15 - 0.03 * day;
+    this.scene.environmentIntensity = 0.15 + 0.13 * day;
+    this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
-    this.lampLight.intensity = 3.2 * lampOn;
+    this.lampLight.intensity = 1.5 * lampOn;
     this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn;
     this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn, 0.12 + 2.2 * lampOn, 0.14 + 1.7 * lampOn);
     // sky
@@ -191,7 +195,15 @@ export class Stage {
     u.uKeyDir.value.copy(kd).transformDirection(view);
     u.uBackCol.value.copy(this.back.color).multiplyScalar(backFull);
     u.uKeyCol.value.copy(this.key.color).multiplyScalar(this.key.intensity);
-    u.uRimCol.value.copy(this.back.color).multiplyScalar(0.12 + 0.5 * day);
+    u.uRimCol.value.copy(this.back.color).multiplyScalar(0.12 + 0.6 * day);
+    // dapple is laid out across the sun's direction, so it falls on the plant as a cast pattern would
+    u.uDapX.value.set(kd.z, 0, -kd.x).normalize();
+    u.uDapY.value.crossVectors(kd, u.uDapX.value).normalize();
+    u.uDapple.value = 0.5 * day;
+    u.uDapT.value = this.time;
+    this.wet = Math.max(0, this.wet - Math.max(0, this.time - this.lastWetT) / 45);
+    this.lastWetT = this.time;
+    u.uWet.value = Math.min(1, this.wet);
   }
 
   /** Direction toward the light the plant grows to (key light blended with the lamp overhead). */

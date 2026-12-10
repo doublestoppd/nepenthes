@@ -104,10 +104,10 @@ function buildPot(): { pot: THREE.BufferGeometry; soil: THREE.BufferGeometry } {
   P(W.potBotR - 0.004, botY);
   P(W.potBotR, botY + 0.004);
   P(potRadiusAt(rimY - 0.03), rimY - 0.03);
-  P(W.potTopR + 0.006, rimY - 0.028);
-  P(W.potTopR + 0.008, rimY - 0.022);
-  P(W.potTopR + 0.008, rimY - 0.004);
-  P(W.potTopR + 0.005, rimY);
+  P(W.potTopR + W.potLip - 0.002, rimY - 0.028);
+  P(W.potTopR + W.potLip, rimY - 0.022);
+  P(W.potTopR + W.potLip, rimY - 0.004);
+  P(W.potTopR + W.potLip - 0.003, rimY);
   P(W.potTopR - W.potWall + 0.002, rimY);
   P(W.potTopR - W.potWall, rimY - 0.004);
   P(W.potTopR - W.potWall - 0.001, W.soilY - 0.004);

@@ -10,6 +10,10 @@ export const WORLD = {
   potBotR: 0.095,
   potH: 0.17,
   potWall: 0.011,
+  /** how far the rolled lip stands out from the wall */
+  potLip: 0.008,
+  /** how far the moss can stand above soilY */
+  soilMound: 0.004,
   saucerR: 0.155,
   saucerH: 0.022,
   /** top surface of the stand's top shelf */
@@ -68,6 +72,11 @@ export function potRadiusAt(y: number): number {
   return WORLD.potBotR + (WORLD.potTopR - WORLD.potBotR) * t;
 }
 
+/** Outside radius of the pot at height y, including the rolled lip the renderer draws round the top. */
+export function potOuterAt(y: number): number {
+  return potRadiusAt(y) + (y > WORLD.potRimY - 0.03 ? WORLD.potLip : 0);
+}
+
 /**
  * How far a sphere (centre p, radius r) intrudes into the fixed solids:
  * soil, pot wall, saucer, shelf, back wall. 0 when clear.
@@ -78,15 +87,22 @@ export function solidPenetration(p: Vec3, r: number): number {
   const rho = Math.hypot(p[0], p[2]);
   // back wall
   pen = Math.max(pen, W.wallZ + 0.01 + r - p[2]);
+  if (p[1] >= W.potRimY && p[1] - r < W.potRimY) {
+    // above the pot, reaching down onto its rim: the rim is a flat ring between the inner and outer edges
+    const inner = W.potTopR - W.potWall, outer = W.potTopR + W.potLip;
+    const dx = rho < inner ? inner - rho : rho > outer ? rho - outer : 0;
+    pen = Math.max(pen, r - Math.hypot(dx, p[1] - W.potRimY));
+  }
   if (p[1] - r < W.potRimY) {
-    const R = potRadiusAt(p[1]);
-    if (rho < R - W.potWall) {
-      // inside the pot: soil
-      pen = Math.max(pen, W.soilY - (p[1] - r));
-      pen = Math.max(pen, rho + r - (R - W.potWall) > 0 && p[1] < W.potRimY ? Math.min(rho + r - (R - W.potWall), W.potRimY - (p[1] - r)) : 0);
+    const inner = potRadiusAt(Math.min(p[1], W.potRimY)) - W.potWall;
+    if (rho < inner) {
+      // inside the pot: the moss stands a little proud of the nominal soil level
+      pen = Math.max(pen, W.soilY + W.soilMound - (p[1] - r));
+      pen = Math.max(pen, rho + r - inner > 0 && p[1] < W.potRimY ? Math.min(rho + r - inner, W.potRimY - (p[1] - r)) : 0);
     } else if (p[1] > W.potRimY - W.potH - 0.001) {
-      // the wall itself, or just outside it
-      const d = rho - R;
+      // the wall itself, or just outside it: measured to the widest the pot gets over the sphere's height
+      const top = Math.min(p[1] + r, W.potRimY - 0.0005);
+      const d = rho - Math.max(potOuterAt(p[1]), potOuterAt(top));
       if (d < r) pen = Math.max(pen, Math.min(r - d, W.potRimY - (p[1] - r)));
     }
   }
@@ -101,7 +117,7 @@ export function solidPenetration(p: Vec3, r: number): number {
 export function restingSurface(x: number, z: number, r: number): number | null {
   const W = WORLD;
   const rho = Math.hypot(x, z);
-  if (rho + r < W.potTopR - W.potWall - 0.004) return W.soilY;
+  if (rho + r < W.potTopR - W.potWall - 0.004) return W.soilY + W.soilMound;
   if (rho - r > W.saucerR + 0.004 && Math.abs(x) + r < W.shelfHalfW && z - r > W.shelfBack + 0.02 && z + r < W.shelfFront) return W.shelfY;
   return null;
 }

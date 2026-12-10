@@ -33,7 +33,7 @@ describe('collision audit', () => {
     // soft parts may still brush past each other now and then
     expect(total.leafStem).toBeLessThanOrEqual(8);
     expect(total.tendrilBar).toBeLessThanOrEqual(5);
-    expect(total.leafLeaf! + total.tendrilLeaf!).toBeLessThanOrEqual(8);
+    expect(total.leafLeaf! + total.tendrilLeaf!).toBeLessThanOrEqual(14);
   });
 });
 

@@ -296,6 +296,7 @@ export class Game {
   mist(): void {
     if (this.plant.care.mist > 0.92) return this.say('The air is already humid');
     mistCare(this.plant.care);
+    this.stage.wet = 1;
     this.sound.mist();
     this.say('Misted');
   }

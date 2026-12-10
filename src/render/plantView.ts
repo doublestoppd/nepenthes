@@ -3,7 +3,7 @@
 // each split into single-sided solids and double-sided sheets.
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
-import { axisTip, flowerPose, leafPose, pitcherPose, tendrilGrow } from '../engine/timeline';
+import { axisTip, flowerPose, leafPose, pitcherEnd, pitcherPose, tendrilGrow } from '../engine/timeline';
 import type { Axis, LeafOrgan, PitcherOrgan, PlantState } from '../engine/types';
 import { type SwayRoom, swayRoom } from '../engine/grow';
 import { type MeshData, MeshBuilder } from '../geom/mesh';
@@ -157,8 +157,9 @@ export class PlantView {
     if (p) {
       const pp = pitcherPose(p, t);
       const shown = t >= p.startAt - 0.5;
-      ps = shown ? `${q(pp.grow, s)},${q(pp.lidOpen, s >> 1)},${q(pp.wither, s >> 1)}` : 'x';
-      pSettled = shown && pp.grow >= 1 && pp.lidOpen >= 1 && (pp.wither <= 0 || pp.wither >= 1);
+      const pe = pitcherEnd(p, leaf, t);
+      ps = shown ? `${q(pp.grow, s)},${q(pp.lidOpen, s >> 1)},${q(pp.wither, s >> 1)},${q(pe.droop, s >> 1)},${q(pe.fall, 300)}` : 'x';
+      pSettled = shown && pp.grow >= 1 && pp.lidOpen >= 1 && (pp.wither <= 0 || pp.wither >= 1) && (pe.droop <= 0 || pe.fall >= 1);
     }
     const settled = lp.grow >= 1 && tg >= 1 && pSettled && (lp.wither <= 0 || lp.wither >= 1);
     const rm = this.rooms.get(leaf.id);

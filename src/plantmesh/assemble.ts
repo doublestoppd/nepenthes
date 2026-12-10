@@ -7,7 +7,7 @@ import { encodeFlowerLook, encodeLeafLook, encodePitcherLook, encodeStemLook, LO
 import { MeshBuilder, Part } from '../geom/mesh';
 import { type PitcherAnchors, PitcherForm, buildPitcher } from '../geom/pitcher';
 import { buildTube, smoothPath } from '../geom/tube';
-import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
+import { axisTip, flowerPose, leafPose, leafSenescence, pitcherPose, leafFade, pitcherEnd, pitcherSenescence, pitcherYouth, tendrilGrow } from '../engine/timeline';
 import type { Axis, FlowerOrgan, LeafOrgan, PlantState } from '../engine/types';
 import type { SwayRoom } from '../engine/grow';
 
@@ -122,7 +122,9 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // The midrib is one solid, tapering strand: it leaves the stem as a round petiole, runs under the blade as its keel,
   // and carries on past the tip as the tendril. Building it as a single tube is what makes those joints seamless.
   // the pitcher is only drawn once it starts to form; until then the tendril ends in a closed, tapered tip
-  const drawPitcher = !!p && t >= p.startAt - 0.5;
+  // a dead pitcher sags, then lets go of the tendril, drops and is gone before the leaf is shed
+  const end = p ? pitcherEnd(p, leaf, t) : { droop: 0, fall: 0 };
+  const drawPitcher = !!p && t >= p.startAt - 0.5 && end.fall < 1;
   const taper = !p ? 1 : clamp01((p.startAt - 0.5 - t) / 4);
   const mid = a.midrib;
   const segs = mid.p.length - 1;
@@ -241,7 +243,7 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   // The rounded tip stays while the bud grows out through it, drawing back into the bud's base as it does, so the
   // bud emerges from the tip instead of replacing it.
   const budGrow = p && drawPitcher ? pitcherPose(p, t).grow : 0;
-  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
+  buildTube(solid, pts, radii, { part: Part.tendril, sides: 6, organRow: leaf.row, localX: (k) => tint[k]!, sway: (k) => sway[k]!, ref: leaf.side, cap: !drawPitcher || !B || budGrow < 0.5 || end.fall > 0, capLength: 1 - smoothstep(0.01, 0.1, budGrow) });
   if (!td || !B) return out;
   const endW = sway[sway.length - 1]!;
   // whatever the tendril's radius is where it ends right now, the pitcher starts from exactly that
@@ -249,7 +251,17 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   if (p && drawPitcher) {
     const pose = pitcherPose(p, t);
     const big = p.shape.height > 0.085;
-    const frame: Frame = { o: B, x: p.frame.x, y: p.frame.y, z: p.frame.z };
+    // sagging tips it forward about its base; falling carries it down and tumbles it further
+    const th = (resting ? 0.35 : 0.85) * end.droop + 1.3 * end.fall;
+    const cs = Math.cos(th), sn = Math.sin(th);
+    const fy = p.frame.y, fz = p.frame.z;
+    const drop = (resting ? 0.04 : 0.3) * end.fall * end.fall;
+    const frame: Frame = {
+      o: [B[0], B[1] - drop, B[2]],
+      x: p.frame.x,
+      y: [fy[0] * cs + fz[0] * sn, fy[1] * cs + fz[1] * sn, fy[2] * cs + fz[2] * sn],
+      z: [fz[0] * cs - fy[0] * sn, fz[1] * cs - fy[1] * sn, fz[2] * cs - fy[2] * sn],
+    };
     out.pitcher = buildPitcher(solid, endR === p.shape.baseRadius ? p.shape : { ...p.shape, baseRadius: endR }, pose, frame, big ? { radial: 40, rings: 26 } : { radial: 32, rings: 21 }, p.row, { weight: endW, rigid: resting ? 1.5 : 7 * (room ? clamp01(Math.max(0.15, room.pitcher / 0.012)) : 1) });
   }
   return out;
@@ -341,6 +353,8 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       if (!leaf || t < leaf.bornAt || t >= leaf.shedAt) continue;
       const sen = leafSenescence(leaf, t);
       encodeLeafLook(leaf.look, sen, buf);
+      // past 1, the same float fades the organ out (see the shader)
+      buf[20] = sen + leafFade(leaf, t);
       buf[22] = 1 - clamp01((t - leaf.bornAt) / 22);
       // the tendril shares the leaf's row; its colour sits in texel 4
       buf[16] = lin(tc[0]);
@@ -353,6 +367,7 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
         encodePitcherLook(p.look, p.shape, psen, buf);
         // one float carries both ends of a pitcher's life: positive is senescence, negative is youth
         if (psen <= 0) buf[20] = -pitcherYouth(p, t);
+        else buf[20] = psen + pitcherEnd(p, leaf, t).fall;
         // the tendril's colour, so the base of the pitcher can grade into it
         buf[29] = lin(tc[0]);
         buf[30] = lin(tc[1]);

@@ -41,6 +41,23 @@ export function pitcherYouth(p: PitcherOrgan, t: number): number {
 export function pitcherSenescence(p: PitcherOrgan, t: number): number {
   return clamp01((t - p.dieAt) / PITCHER_SENESCE_DAYS);
 }
+/** Days a dead pitcher takes to drop away and vanish once it lets go. */
+export const PITCHER_FALL_DAYS = 0.35;
+/** Days over which a shed leaf fades out. */
+export const LEAF_FADE_DAYS = 0.6;
+/**
+ * The end of a pitcher: `droop` 0..1 as it loses its hold and sags, then `fall` 0..1 as it drops away and fades.
+ * At fall 1 it is gone. It always goes before its leaf is shed.
+ */
+export function pitcherEnd(p: PitcherOrgan, leaf: LeafOrgan, t: number): { droop: number; fall: number } {
+  const fallAt = Math.min(leaf.shedAt - PITCHER_FALL_DAYS - 0.05, p.dieAt + 2 + PITCHER_SENESCE_DAYS + 0.4);
+  const d = clamp01((t - p.dieAt - 1) / (fallAt - p.dieAt - 1));
+  return { droop: d * d * (3 - 2 * d), fall: clamp01((t - fallAt) / PITCHER_FALL_DAYS) };
+}
+/** 0..1 over the last hours before a leaf is shed. */
+export function leafFade(leaf: LeafOrgan, t: number): number {
+  return clamp01((t - (leaf.shedAt - LEAF_FADE_DAYS)) / LEAF_FADE_DAYS);
+}
 export type PitcherStage = 'bud' | 'growing' | 'opening' | 'mature' | 'fading' | 'withered';
 export function pitcherStage(p: PitcherOrgan, t: number): PitcherStage {
   if (t < p.startAt + p.growDays * 0.3) return 'bud';
