@@ -137,7 +137,8 @@ describe('growth engine', () => {
 
   it('feeds only mature pitchers, and only every few days', () => {
     const st = grow(5, 60);
-    const ready = livePitchers(st).find((x) => canFeed(x.pitcher, st.time));
+    // (the one with the most life left, so it is still mature when it is fed again below)
+    const ready = livePitchers(st).filter((x) => canFeed(x.pitcher, st.time)).sort((p, q) => q.pitcher.dieAt - p.pitcher.dieAt)[0];
     expect(ready).toBeDefined();
     const bud = allPitchers(st).find((x) => st.time < x.pitcher.openAt);
     if (bud) expect(feedPitcher(st, bud.pitcher.id)).toBe(false);

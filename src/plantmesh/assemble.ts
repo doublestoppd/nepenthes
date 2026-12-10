@@ -348,7 +348,7 @@ export function buildFlower(solid: MeshBuilder, sheet: MeshBuilder, axis: Axis, 
 }
 
 /** Write look rows for every organ visible at time t. */
-export function writeLooks(st: PlantState, t: number, setRow: (row: number, floats: Float32Array) => void): void {
+export function writeLooks(st: PlantState, t: number, setRow: (row: number, floats: Float32Array) => void, themeOf?: (pitcherId: number) => number): void {
   const buf = new Float32Array(LOOK_ROW_FLOATS);
   const tc = st.genome.tendrilColor;
   for (const axis of st.axes) {
@@ -373,7 +373,7 @@ export function writeLooks(st: PlantState, t: number, setRow: (row: number, floa
       const p = leaf.tendril?.pitcher;
       if (p) {
         const psen = pitcherSenescence(p, t);
-        encodePitcherLook(p.look, p.shape, psen, buf);
+        encodePitcherLook(p.look, p.shape, psen, buf, themeOf ? themeOf(p.id) : p.look.theme ?? 0);
         // one float carries both ends of a pitcher's life: positive is senescence, negative is youth
         if (psen <= 0) buf[20] = -pitcherYouth(p, t);
         else buf[20] = psen + pitcherEnd(p, leaf, t).fall;

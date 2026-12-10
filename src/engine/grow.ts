@@ -12,7 +12,7 @@ import { type PitcherShape, PitcherForm } from '../geom/pitcher';
 import { drainCare, newCare, vigour } from './care';
 import { closestOnSeg, Colliders, pointSegDist } from './collide';
 import { makeGenome, pitcherName } from './genome';
-import { makePitcherLook, makePitcherShape } from './pitcherGen';
+import { makePitcherLook, makePitcherShape, rollMutation } from './pitcherGen';
 import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
 import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
 import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, trellisBars } from './world';
@@ -439,7 +439,9 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   const upper = climb > 0.6;
   const Lt = leaf.shape.length * g.tendrilFactor * mix(0.8, 1.3, climb) * rng.range(0.85, 1.15);
   const r0 = leaf.shape.tipRadius, r1 = r0 * 1.3;
-  const H0 = mix(g.lowerPitcher, g.upperPitcher, climb) * Math.pow(size, 0.85) * P.pitcherSize * (0.82 + 0.22 * st.care.food) * rng.range(0.88, 1.12);
+  // the plant's mutation gene decides whether this pitcher is a sport
+  const mut = rollMutation(subRng(st.seed, st.nextId, 91), (g.mutation ?? 0) * (P.mutation ?? 1));
+  const H0 = (mut ? mut.scale : 1) * mix(g.lowerPitcher, g.upperPitcher, climb) * Math.pow(size, 0.85) * P.pitcherSize * (0.82 + 0.22 * st.care.food) * rng.range(0.88, 1.12);
   const pid = st.nextId++;
   const root = axis.nodes.length ? axis.nodes[0]!.pos : leaf.anchor;
   const outward = norm([T[0] - root[0] + 1e-4, 0, T[2] - root[2] + 1e-4]);
@@ -448,7 +450,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   let chosen: { shape: PitcherShape; frame: Frame; len: number } | null = null;
   if (!dry) {
     for (const sc of [1, 0.8, 0.64]) {
-      const shape = makePitcherShape(subRng(st.seed, pid, 77), g.traits, { upper, upperness: climb, height: H0 * sc, tendrilRadius: r1 });
+      const shape = makePitcherShape(subRng(st.seed, pid, 77), g.traits, { upper, upperness: climb, height: H0 * sc, tendrilRadius: r1, family: mut?.family, lid: mut?.lid });
       const local = pitcherSpheres(shape, { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] });
       // its own leaf is not among the colliders yet
       const own = new Colliders();
@@ -589,7 +591,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
   clearTendril(pts, r1, col, pitcherSpheres(shape, frame), coilAt);
 
   const prng = subRng(st.seed, pid, 78);
-  const look = makePitcherLook(prng, g.palette, g.traits, { upper, upperness: climb, height: shape.height, tendrilRadius: r1 });
+  const look = makePitcherLook(prng, g.palette, g.traits, { upper, upperness: climb, height: shape.height, tendrilRadius: r1, pattern: mut?.pattern, hueShift: mut?.hueShift, theme: mut?.theme });
   const startAt = leaf.bornAt + leaf.growDays * 0.95;
   const growDays = prng.range(8, 11) * mix(0.7, 1, size);
   const openAt = startAt + growDays + prng.range(0.5, 1.5);
@@ -598,6 +600,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
     row: takeRow(st),
     name: pitcherName(st.seed, pid),
     upper,
+    mutant: !!mut,
     shape,
     look,
     frame,

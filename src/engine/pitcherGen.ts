@@ -2,8 +2,8 @@
 import { hsl, mixRgb, scaleRgb } from '../core/color';
 import type { Rng } from '../core/rng';
 import { clamp } from '../core/vec';
-import { type PatternKind, type PitcherLook, type RGB, PATTERNS } from '../geom/look';
-import { type LidShape, type PitcherFamily, type PitcherShape, FAMILY_PROFILES, LID_SHAPES } from '../geom/pitcher';
+import { type PatternKind, type PitcherLook, type RGB, PATTERNS, THEMES } from '../geom/look';
+import { type LidShape, type PitcherFamily, type PitcherShape, FAMILY_PROFILES, LID_SHAPES, PITCHER_FAMILIES } from '../geom/pitcher';
 
 /** Plant-wide colour scheme. Individual pitchers vary around it. */
 export interface Palette {
@@ -107,16 +107,16 @@ export function makePalette(rng: Rng): Palette {
 }
 
 export function makePitcherTraits(rng: Rng): PitcherTraits {
-  const lowerFamily = rng.weighted(['squat', 'tubular', 'waisted', 'goblet'] as const, [3, 1.5, 1.5, 0.8]);
-  const upperFamily = rng.weighted(['funnel', 'trumpet', 'tubular', 'waisted', 'goblet'] as const, [3, 2, 1.5, 1.2, 0.8]);
-  const pattern = rng.weighted(PATTERNS, [1.2, 2.2, 1.6, 1, 1.2, 1, 0.9, 1.4, 0.8]);
-  const altPattern = rng.chance(0.5) ? pattern : rng.weighted(PATTERNS, [2, 1.5, 1, 0.5, 0.8, 0.6, 0.6, 1.6, 0.5]);
+  const lowerFamily = rng.weighted(['squat', 'tubular', 'waisted', 'goblet', 'urn', 'barrel', 'globe', 'flask', 'hourglass'] as const, [3, 1.5, 1.5, 0.8, 1.4, 1.2, 1, 0.8, 0.7]);
+  const upperFamily = rng.weighted(['funnel', 'trumpet', 'tubular', 'waisted', 'goblet', 'bell', 'slender', 'flask', 'hourglass', 'urn'] as const, [3, 2, 1.5, 1.2, 0.8, 1.4, 1.3, 0.9, 0.8, 0.7]);
+  const pattern = rng.weighted(PATTERNS, [1.2, 2.2, 1.6, 1, 1.2, 1, 0.9, 1.4, 0.8, 1.1, 0.9]);
+  const altPattern = rng.chance(0.5) ? pattern : rng.weighted(PATTERNS, [2, 1.5, 1, 0.5, 0.8, 0.6, 0.6, 1.6, 0.5, 0.7, 0.5]);
   return {
     lowerFamily,
     upperFamily,
     pattern,
     altPattern,
-    lid: rng.weighted(LID_SHAPES, [3, 1.6, 1.2, 1.2]),
+    lid: rng.weighted(LID_SHAPES, [3, 1.6, 1.2, 1.2, 0.9, 0.8]),
     periWidth: rng.range(0.03, 0.085),
     periFlare: rng.range(0.1, 0.7),
     periStripeAmt: rng.chance(0.55) ? rng.range(0.5, 1) : 0,
@@ -141,6 +141,45 @@ export interface PitcherGenOpts {
   family?: PitcherFamily;
   pattern?: PatternKind;
   lid?: LidShape;
+  /** a mutant's own turn of colour and its theme, if it has one */
+  hueShift?: number;
+  theme?: number;
+}
+
+/** What sets a mutant pitcher apart from the rest of its plant. */
+export interface Mutation {
+  family: PitcherFamily;
+  pattern: PatternKind;
+  lid: LidShape;
+  /** height relative to a normal pitcher at that position */
+  scale: number;
+  /** rotation of its colours round the colour wheel, in turns */
+  hueShift: number;
+  /** 0 = keeps natural colouring */
+  theme: number;
+}
+
+/** Roll for a mutation. `rate` is the chance, 0..1. Always draws the same number of random values. */
+export function rollMutation(rng: Rng, rate: number): Mutation | null {
+  const hit = rng.chance(Math.min(1, Math.max(0, rate)));
+  const m: Mutation = {
+    family: rng.pick(PITCHER_FAMILIES),
+    pattern: rng.pick(PATTERNS),
+    lid: rng.pick(LID_SHAPES),
+    scale: rng.range(0.72, 1.32),
+    hueShift: rng.chance(0.7) ? rng.range(0.08, 0.92) : 0,
+    theme: rng.chance(0.55) ? 1 + rng.int(THEMES.length) : 0,
+  };
+  return hit ? m : null;
+}
+
+/** Turn a colour round the colour wheel by `turns`, keeping its lightness. */
+export function hueRotate(c: RGB, turns: number): RGB {
+  if (!turns) return c;
+  const a = turns * 2 * Math.PI, cs = Math.cos(a), sn = Math.sin(a);
+  const k = (1 - cs) / 3, s3 = sn / Math.sqrt(3);
+  const m = [cs + k, k - s3, k + s3];
+  return [clamp(c[0] * m[0]! + c[1] * m[1]! + c[2] * m[2]!, 0, 1), clamp(c[0] * m[2]! + c[1] * m[0]! + c[2] * m[1]!, 0, 1), clamp(c[0] * m[1]! + c[1] * m[2]! + c[2] * m[0]!, 0, 1)];
 }
 
 export function makePitcherShape(rng: Rng, tr: PitcherTraits, o: PitcherGenOpts): PitcherShape {
@@ -148,7 +187,8 @@ export function makePitcherShape(rng: Rng, tr: PitcherTraits, o: PitcherGenOpts)
   const base = FAMILY_PROFILES[family];
   const fat = rng.range(0.9, 1.12);
   const profile = base.map((r, i) => r * fat * (1 + 0.06 * Math.sin(i * 1.7 + rng.range(0, 6.28))));
-  const squat = family === 'squat';
+  const squat = family === 'squat' || family === 'globe';
+  const wideMouth = family === 'trumpet' || family === 'goblet' || family === 'bell';
   const u = o.upperness;
   return {
     family,
@@ -156,9 +196,9 @@ export function makePitcherShape(rng: Rng, tr: PitcherTraits, o: PitcherGenOpts)
     profile,
     bendAngle: o.upper ? rng.range(1.7, 2.25) : rng.range(1.5, 1.95),
     hip: o.upper ? -1 : 1,
-    mouthTilt: clamp(tr.mouthTilt * (squat ? 0.55 : family === 'trumpet' || family === 'goblet' ? 0.6 : family === 'funnel' ? 0.8 : 1) + rng.range(-0.06, 0.06), 0.1, 0.7),
+    mouthTilt: clamp(tr.mouthTilt * (squat ? 0.55 : wideMouth ? 0.6 : family === 'funnel' ? 0.8 : 1) + rng.range(-0.06, 0.06), 0.1, 0.7),
     neck: tr.neck * (squat ? 0.5 : 1) * rng.range(0.8, 1.25),
-    periWidth: tr.periWidth * (squat ? 0.8 : 1) * (family === 'trumpet' ? 0.6 : 1) * rng.range(0.85, 1.2),
+    periWidth: tr.periWidth * (squat ? 0.8 : 1) * (family === 'trumpet' || family === 'bell' ? 0.6 : 1) * rng.range(0.85, 1.2),
     periWiden: rng.range(0.2, 1.1),
     periFlare: clamp(tr.periFlare + rng.range(-0.1, 0.1), 0.05, 0.8),
     ribs: tr.ribs,
@@ -180,16 +220,18 @@ export function makePitcherShape(rng: Rng, tr: PitcherTraits, o: PitcherGenOpts)
 export function makePitcherLook(rng: Rng, pal: Palette, tr: PitcherTraits, o: PitcherGenOpts): PitcherLook {
   const pattern = o.pattern ?? (rng.chance(0.75) ? tr.pattern : tr.altPattern);
   const altBody = rng.chance(o.upper ? 0.5 : 0.2);
-  const base = jitterRgb(rng, altBody ? mixRgb(pal.body, pal.bodyAlt, rng.range(0.3, 0.8)) : pal.body, 0.035);
+  const hs = o.hueShift ?? 0;
+  const base = hueRotate(jitterRgb(rng, altBody ? mixRgb(pal.body, pal.bodyAlt, rng.range(0.3, 0.8)) : pal.body, 0.035), hs);
   return {
+    theme: o.theme ?? 0,
     pattern,
     base,
-    mark: jitterRgb(rng, pal.mark, 0.03),
-    peristome: jitterRgb(rng, pal.peristome, 0.03),
-    periStripe: pal.periStripe,
+    mark: hueRotate(jitterRgb(rng, pal.mark, 0.03), hs),
+    peristome: hueRotate(jitterRgb(rng, pal.peristome, 0.03), hs),
+    periStripe: hueRotate(pal.periStripe, hs),
     periStripeAmt: tr.periStripeAmt * rng.range(0.7, 1),
     interior: jitterRgb(rng, pal.interior, 0.03),
-    lid: jitterRgb(rng, mixRgb(pal.lid, base, 0.5), 0.03),
+    lid: jitterRgb(rng, mixRgb(hueRotate(pal.lid, hs), base, 0.5), 0.03),
     cells: clamp(Math.round(tr.cells + rng.range(-1.5, 1.5)), 3, 16),
     density: clamp(tr.density + rng.range(-0.15, 0.15), 0.1, 1),
     contrast: rng.range(0.8, 1),

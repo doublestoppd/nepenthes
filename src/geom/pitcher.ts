@@ -4,10 +4,10 @@ import { type Frame, type Vec3, add, addScaled, clamp, clamp01, cross, dot, fram
 import { hash2 } from '../core/rng';
 import { MeshBuilder, Part } from './mesh';
 
-export type PitcherFamily = 'squat' | 'tubular' | 'funnel' | 'trumpet' | 'goblet' | 'waisted';
-export type LidShape = 'ovate' | 'round' | 'narrow' | 'heart';
-export const PITCHER_FAMILIES: readonly PitcherFamily[] = ['squat', 'tubular', 'funnel', 'trumpet', 'goblet', 'waisted'];
-export const LID_SHAPES: readonly LidShape[] = ['ovate', 'round', 'narrow', 'heart'];
+export type PitcherFamily = 'squat' | 'tubular' | 'funnel' | 'trumpet' | 'goblet' | 'waisted' | 'urn' | 'flask' | 'bell' | 'slender' | 'hourglass' | 'barrel' | 'globe';
+export type LidShape = 'ovate' | 'round' | 'narrow' | 'heart' | 'spade' | 'tongue';
+export const PITCHER_FAMILIES: readonly PitcherFamily[] = ['squat', 'tubular', 'funnel', 'trumpet', 'goblet', 'waisted', 'urn', 'flask', 'bell', 'slender', 'hourglass', 'barrel', 'globe'];
+export const LID_SHAPES: readonly LidShape[] = ['ovate', 'round', 'narrow', 'heart', 'spade', 'tongue'];
 
 export const PROFILE_KNOTS = 9;
 
@@ -88,6 +88,20 @@ export const FAMILY_PROFILES: Record<PitcherFamily, number[]> = {
   trumpet: [0.012, 0.024, 0.034, 0.044, 0.058, 0.082, 0.125, 0.19, 0.275],
   goblet: [0.012, 0.028, 0.042, 0.07, 0.16, 0.235, 0.265, 0.268, 0.258],
   waisted: [0.02, 0.055, 0.17, 0.215, 0.185, 0.142, 0.134, 0.158, 0.2],
+  // a round belly drawn in to a neck, then a flared lip
+  urn: [0.02, 0.07, 0.2, 0.285, 0.3, 0.245, 0.165, 0.15, 0.2],
+  // a bulb with a long narrow neck
+  flask: [0.02, 0.08, 0.235, 0.295, 0.235, 0.135, 0.09, 0.084, 0.105],
+  // opening steadily and then throwing the mouth wide
+  bell: [0.012, 0.03, 0.06, 0.105, 0.16, 0.21, 0.25, 0.295, 0.36],
+  // a thin tube, barely wider at the mouth
+  slender: [0.012, 0.03, 0.055, 0.07, 0.078, 0.08, 0.08, 0.083, 0.092],
+  // pinched hard in the middle, as wide above as below
+  hourglass: [0.02, 0.06, 0.2, 0.255, 0.19, 0.105, 0.12, 0.2, 0.265],
+  // fullest at the middle, closing a little toward the mouth
+  barrel: [0.02, 0.07, 0.17, 0.23, 0.26, 0.265, 0.25, 0.22, 0.19],
+  // nearly a ball, with a small mouth
+  globe: [0.02, 0.09, 0.28, 0.375, 0.4, 0.385, 0.32, 0.24, 0.19],
 };
 
 /** Fraction of the axis taken by the bend at the base. */
@@ -302,6 +316,12 @@ function lidHalfWidth(shape: LidShape, t: number): number {
       return 0.5 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.85)), 0.8);
     case 'heart':
       return Math.pow(Math.sin(Math.PI * Math.pow(0.13 + 0.87 * t, 0.8)), 0.7);
+    case 'spade':
+      // broadest just beyond the hinge, drawn out to a point
+      return 1.05 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.5)), 0.9) * (1 - 0.25 * t);
+    case 'tongue':
+      // a long strap with nearly parallel sides and a rounded end
+      return 0.42 * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.9)), 0.3);
   }
 }
 

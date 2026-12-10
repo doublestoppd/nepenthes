@@ -8,6 +8,8 @@ import type { Axis, LeafOrgan, PitcherOrgan, PlantState } from '../engine/types'
 import { type SwayRoom, swayRoom } from '../engine/grow';
 import { type MeshData, MeshBuilder } from '../geom/mesh';
 import type { PitcherAnchors } from '../geom/pitcher';
+import { THEMES } from '../geom/look';
+import { hash2 } from '../core/rng';
 import { type LeafUnitAnchors, buildAxis, buildFlower, buildLeafUnit, writeLooks } from '../plantmesh/assemble';
 import { type PlantMaterials, createPlantMaterials, LookTable } from './plantMaterial';
 
@@ -121,6 +123,10 @@ export class PlantView {
   private lastStaticAt = -1e9;
   private staticKey = '';
   private lookT = -1e9;
+  private shuffle = 0;
+  /** test switch: when not 0, every pitcher is repainted with a theme picked from this number */
+  get themeShuffle(): number { return this.shuffle; }
+  set themeShuffle(v: number) { this.shuffle = v; this.lookT = -1e9; }
   private plantRef: PlantState | null = null;
   /** free space round each leaf and pitcher, re-measured whenever the plant gains an organ */
   private rooms = new Map<number, SwayRoom>();
@@ -308,7 +314,8 @@ export class PlantView {
       this.stats.dynamicUnits = n;
     }
     if (rebuilt > 0 || Math.abs(t - this.lookT) > 0.04) {
-      writeLooks(st, t, (r, f) => this.look.setRow(r, f));
+      const sh = this.themeShuffle;
+      writeLooks(st, t, (r, f) => this.look.setRow(r, f), sh ? (id) => 1 + (hash2(id, sh) % THEMES.length) : undefined);
       this.lookT = t;
     }
     this.mats.uniforms.uPlantTime.value = t;

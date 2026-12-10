@@ -29,6 +29,8 @@ export interface Genome {
   stemLook: StemLook;
   flowerLook: FlowerLook;
   tendrilColor: RGB;
+  /** chance, 0..1, that any one pitcher is a mutant: its own form, colours, and perhaps a theme */
+  mutation?: number;
 }
 
 /** Tunable from the Advanced panel. Affects new growth only. */
@@ -39,14 +41,18 @@ export interface GrowthParams {
   pitcherSize: number;
   branching: number;
   lightPull: number;
+  /** multiplies the plant's own mutation gene */
+  mutation: number;
 }
-export const DEFAULT_PARAMS: GrowthParams = { growthRate: 1, internode: 1, leafSize: 1, pitcherSize: 1, branching: 1, lightPull: 1 };
+export const DEFAULT_PARAMS: GrowthParams = { growthRate: 1, internode: 1, leafSize: 1, pitcherSize: 1, branching: 1, lightPull: 1, mutation: 1 };
 
 export interface PitcherOrgan {
   id: number;
   row: number;
   name: string;
   upper: boolean;
+  /** true if this pitcher mutated away from the plant's usual form */
+  mutant?: boolean;
   shape: PitcherShape;
   look: PitcherLook;
   /** final placement: origin = end of the tendril */

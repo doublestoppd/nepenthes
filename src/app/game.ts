@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { DRAIN_DAYS, mist as mistCare, mood, water as waterCare } from '../engine/care';
 import { advance, createPlant, feedPitcher, findPitcher, livePitchers, plantStage } from '../engine/grow';
 import { FEED_INTERVAL_DAYS, canFeed, pitcherStage } from '../engine/timeline';
+import { THEMES } from '../geom/look';
+import { hash2 } from '../core/rng';
 import { type GrowthParams, type PlantState, DEFAULT_PARAMS } from '../engine/types';
 import { type LookSettings, DEFAULT_LOOK, Stage } from '../render/stage';
 import { Sound } from './sound';
@@ -45,6 +47,10 @@ export interface Snapshot {
   toastAt: number;
   welcome: boolean;
   params: GrowthParams;
+  /** the plant's inherited chance that a pitcher mutates, 0..1 */
+  mutationGene: number;
+  /** true while the test repaint is on */
+  themed: boolean;
   look: LookSettings;
   hour: number;
   fps: number;
@@ -96,7 +102,7 @@ export class Game {
     if (q.get('lens') === '0') this.stage.look.lens = false;
     const saved = this.demo ? null : this.load();
     if (this.demo) {
-      this.plant = createPlant(Number(q.get('seed') ?? 7));
+      this.plant = createPlant(Number(q.get('seed') ?? 7), q.has('mut') ? { ...DEFAULT_PARAMS, mutation: Number(q.get('mut')) } : undefined);
       const days = Number(q.get('day') ?? 90);
       for (let d = 0; d < days; d++) {
         Object.assign(this.plant.care, { water: 0.9, mist: 0.9, food: 0.8 });
@@ -205,7 +211,7 @@ export class Game {
         sel = {
           id: p.id,
           name: p.name,
-          kind: `${p.upper ? 'Upper' : 'Lower'} pitcher · ${p.shape.family} · ${p.look.pattern === 'none' ? 'plain' : p.look.pattern} · ${p.shape.lid} lid`,
+          kind: `${p.mutant ? 'Mutant ' + (p.upper ? 'upper' : 'lower') : p.upper ? 'Upper' : 'Lower'} pitcher · ${p.shape.family} · ${this.themeName(p.id, p.look.theme) ?? (p.look.pattern === 'none' ? 'plain' : p.look.pattern)} · ${p.shape.lid} lid`,
           stage: stg,
           ageDays: Math.max(0, Math.floor(t - p.startAt)),
           fedCount: p.fed.length,
@@ -235,6 +241,8 @@ export class Game {
       toastAt: this.toastAt,
       welcome: this.welcome,
       params: st.params,
+      mutationGene: st.genome.mutation ?? 0,
+      themed: this.stage.plant.themeShuffle !== 0,
       look: this.stage.look,
       hour: this.stage.hour,
       fps: this.stage.fps,
@@ -381,6 +389,17 @@ export class Game {
     this.sound.setEnabled(!this.sound.enabled);
     this.sound.click();
     this.save();
+    this.emit();
+  }
+  private themeName(id: number, own: number | undefined): string | null {
+    const sh = this.stage.plant.themeShuffle;
+    const th = sh ? 1 + (hash2(id, sh) % THEMES.length) : own ?? 0;
+    return th > 0 ? `${THEMES[th - 1]} theme` : null;
+  }
+  /** Test: repaint every pitcher with a random theme (a fresh draw each time), or put the natural colours back. */
+  shuffleThemes(on: boolean): void {
+    this.stage.plant.themeShuffle = on ? 1 + Math.floor(Math.random() * 1e6) : 0;
+    this.say(on ? 'Every pitcher repainted' : 'Natural colours restored');
     this.emit();
   }
   setParam<K extends keyof GrowthParams>(k: K, v: number): void {

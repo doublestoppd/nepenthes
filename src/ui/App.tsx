@@ -73,6 +73,15 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
         {P('branching', 'Branching', 0, 2)}
         {P('lightPull', 'Lean to light', 0, 3)}
       </Section>
+      <Section title="Mutation and themes">
+        {P('mutation', 'Mutation rate', 0, 8)}
+        <p className="hint">This plant's mutation gene: {(s.mutationGene * 100).toFixed(0)}% of pitchers (now {Math.min(100, s.mutationGene * s.params.mutation * 100).toFixed(0)}% with the multiplier). A mutant has its own shape, size and colours, and may wear a theme. Applies to pitchers not yet formed.</p>
+        <div className="row">
+          <button className="small" onClick={() => game.shuffleThemes(true)}>Test: random themes</button>
+          <button className="small" disabled={!s.themed} onClick={() => game.shuffleThemes(false)}>Natural colours</button>
+        </div>
+        <p className="hint">The test repaints every current pitcher with a random theme. It is only a preview: it is not saved and does not change the plant.</p>
+      </Section>
       <Section title="Look">
         <Slider label="Light from" value={s.look.lightAz} min={-80} max={80} step={1} onChange={(v) => game.setLook({ lightAz: v })} fmt={(v) => (v < -3 ? `${-v}° left` : v > 3 ? `${v}° right` : 'front')} />
         <Slider label="Light height" value={s.look.lightEl} min={15} max={80} step={1} onChange={(v) => game.setLook({ lightEl: v })} fmt={(v) => `${v}°`} />

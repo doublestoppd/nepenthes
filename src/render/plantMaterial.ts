@@ -117,6 +117,7 @@ uniform vec3 uDapY;
 uniform float uDapple;
 uniform float uDapT;
 uniform float uWet;
+uniform float uWindTime;
 varying vec3 vWorldP;
 varying vec3 vLocal;
 varying vec4 vMeta;
@@ -126,6 +127,9 @@ float gRough; float gBump; float gTrans; vec3 gAlbedo; float gRimK; float gAO; v
 // gThick: how much tissue light crosses on its way through (1 = a mature blade). gSpec scales every reflection.
 // gCoatR: 0 = a tight cuticle highlight, 1 = a broad dull one. gKeyShadow: the sun's shadow at this point.
 float gThick; float gSpec; float gCoatR; float gKeyShadow;
+float gMetal; vec3 gEmit; float gNdv;
+// what a theme paints: body colour, rim colour, lining colour, glow, finish
+vec3 tCol; vec3 tPeri; vec3 tIn; vec3 tEmit; float tRough; float tMetal; float tBump; float tCoat;
 vec2 gNear;
 
 float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -209,9 +213,145 @@ float patternMask(float kind, vec2 uvw, float cells, float aspect, float seed, f
   if (kind < 7.5) { // flushed
     return smoothstep(0.2, 0.95, uvw.y + 0.4 * (pfbm(p * vec2(1.0, 0.6), per) - 0.5) + (density - 0.5) * 0.5);
   }
+  if (kind > 8.5 && kind < 9.5) { // marbled: wandering veins of pigment, thick and thin
+    float w1 = pfbm(p * vec2(1.0, 0.8), per);
+    float n = pfbm(p * vec2(1.0, 0.8) + vec2(0.0, 3.0 * w1), per);
+    float wd = 0.03 + 0.09 * density * pnoise(p * 2.0 + 9.0, per * 2.0);
+    return 1.0 - smoothstep(wd, wd + 0.035, abs(n - 0.5));
+  }
+  if (kind > 9.5) { // eyed: a dark pupil in a pale iris, ringed
+    vec4 w = worley(p * vec2(1.0, 0.8), per);
+    float r0 = 0.3 + 0.1 * w.z;
+    float has = step(w.w, density + 0.35);
+    float ring = aastep(r0 - 0.07, w.x) * (1.0 - aastep(r0, w.x));
+    float pupil = 1.0 - aastep(r0 * 0.38, w.x);
+    return (ring + pupil) * has;
+  }
   // dipped
   float edge = mix(0.78, 0.42, density) + 0.05 * (pnoise(vec2(p.x * 2.0, seed), per * 2.0) - 0.5);
   return aastep(edge, uvw.y);
+}
+
+vec3 hsv(float h, float s, float v) { vec3 k = clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); return v * mix(vec3(1.0), k * k, s); }
+
+// Themes: nothing here is meant to look grown. P is in metric coordinates (P.x repeats every cells units), x runs 0..1
+// round the body and a 0..1 up it.
+void themePaint(float th, vec2 P, float x, float a, float seed, float cells) {
+  float hue = fract(seed * 0.61803);
+  float n = pfbm(P + vec2(seed, seed * 0.7), cells);
+  float T = uWindTime;
+  tRough = 0.45; tMetal = 0.0; tEmit = vec3(0.0); tBump = 0.0; tCoat = 0.15;
+  tCol = vec3(0.5); tPeri = hsv(hue + 0.5, 0.8, 0.8); tIn = vec3(0.3);
+  if (th < 1.5) { // nebula: dust clouds and stars
+    float n2 = pnoise(P * 2.0 + vec2(3.0, seed), cells * 2.0);
+    tCol = mix(vec3(0.012, 0.008, 0.05), hsv(0.72 + 0.2 * hue, 0.85, 0.45), smoothstep(0.35, 0.75, n));
+    tCol = mix(tCol, hsv(0.9 + 0.15 * hue, 0.7, 0.8), smoothstep(0.55, 0.9, n2) * n);
+    vec4 w = worley(P * 5.0, cells * 5.0);
+    float star = smoothstep(0.11, 0.0, w.x) * step(0.5, w.z) * (1.0 - smoothstep(0.25, 0.7, fwidth(P.x * 5.0)));
+    tEmit = vec3(1.0, 0.95, 0.85) * star * (1.4 + 0.9 * sin(T * 2.0 + w.w * 40.0)) + tCol * 0.3;
+    tPeri = hsv(0.9 + 0.15 * hue, 0.6, 0.9); tIn = vec3(0.05, 0.02, 0.15); tRough = 0.3;
+  } else if (th < 2.5) { // rainbow: the whole wheel, swirling up the body
+    float h = a * 1.15 + 0.12 * sin(x * 12.566 + a * 5.0) + 0.1 * (n - 0.5) + hue;
+    tCol = hsv(h, 0.85, 0.85);
+    tPeri = hsv(h + 0.5, 0.5, 1.0); tIn = hsv(h + 0.3, 0.6, 0.6); tRough = 0.35;
+  } else if (th < 3.5) { // lava: a black crust over fire
+    vec4 w = worley(P * 2.0 + 0.5 * (n - 0.5), cells * 2.0);
+    float crack = 1.0 - smoothstep(0.0, 0.16, w.y - w.x);
+    float heat = crack * (0.7 + 0.3 * sin(T * 1.3 + w.z * 6.28 + a * 4.0));
+    tCol = mix(vec3(0.03, 0.022, 0.02) * (0.5 + w.z), vec3(0.9, 0.2, 0.02), crack);
+    tEmit = vec3(2.4, 0.6, 0.04) * heat + vec3(0.9, 0.5, 0.1) * heat * heat;
+    tRough = 0.9 - 0.5 * crack; tBump = 0.0006 * (1.0 - crack); tCoat = 0.0;
+    tPeri = vec3(1.0, 0.45, 0.05); tIn = vec3(1.0, 0.3, 0.02);
+  } else if (th < 4.5) { // neon grid
+    float gx = abs(fract(x * cells * 2.0) - 0.5), gy = abs(fract(P.y * 2.0) - 0.5);
+    float line = max(1.0 - aastep(0.045, 0.5 - gx), 1.0 - aastep(0.045, 0.5 - gy));
+    float run = smoothstep(0.92, 1.0, sin(P.y * 1.3 - T * 1.5 + floor(x * cells * 2.0) * 1.7));
+    vec3 neon = hsv(hue, 0.9, 1.0);
+    tCol = mix(vec3(0.01, 0.012, 0.03), neon * 0.4, line);
+    tEmit = neon * line * (1.3 + 2.5 * run);
+    tRough = 0.22; tCoat = 0.6; tPeri = neon; tIn = hsv(hue + 0.5, 0.9, 0.5);
+  } else if (th < 5.5) { // candy cane: a spiral of two glossy stripes
+    float d = fract(x * 3.0 + a * 2.4 + 0.04 * (n - 0.5));
+    float stripe = aastep(0.5, d) * (1.0 - aastep(0.97, d)) + (1.0 - aastep(0.03, d));
+    float thin = aastep(0.2, d) * (1.0 - aastep(0.27, d));
+    tCol = mix(vec3(0.92, 0.9, 0.86), hsv(hue, 0.9, 0.75), clamp(stripe, 0.0, 1.0));
+    tCol = mix(tCol, hsv(hue + 0.33, 0.8, 0.6), thin);
+    tRough = 0.12; tCoat = 1.0; tPeri = vec3(0.95); tIn = hsv(hue, 0.5, 0.9);
+  } else if (th < 6.5) { // polka dot
+    vec2 g = vec2(P.x, P.y * 1.15);
+    g.x += 0.5 * mod(floor(g.y), 2.0);
+    float dotR = 0.24 + 0.12 * fract(seed * 0.37);
+    float d = 1.0 - aastep(dotR, length(fract(g) - 0.5));
+    tCol = mix(hsv(hue, 0.7, 0.8), hsv(hue + 0.45, 0.8, 0.9), d);
+    tRough = 0.4; tPeri = hsv(hue + 0.45, 0.8, 0.9); tIn = hsv(hue, 0.6, 0.5);
+  } else if (th < 7.5) { // zebra
+    float y = a * 8.0 + 2.6 * pnoise(P * vec2(1.0, 0.7) + seed, cells) + 0.6 * pnoise(P * 3.0, cells * 3.0);
+    float st = aastep(0.5, abs(fract(y) - 0.5) * 2.0);
+    tCol = mix(vec3(0.015), vec3(0.9, 0.88, 0.84), st);
+    tRough = 0.6; tPeri = vec3(0.02); tIn = hsv(hue, 0.8, 0.7);
+  } else if (th < 8.5) { // harlequin: diamonds with a gold seam
+    float f1 = x * 4.0 + a * 3.0, f2 = x * 4.0 - a * 3.0;
+    float sv = sin(f1 * 3.14159) * sin(f2 * 3.14159);
+    float seam = 1.0 - smoothstep(0.0, 0.06, abs(sv));
+    tCol = mix(hsv(hue, 0.85, 0.7), hsv(hue + 0.38, 0.8, 0.14), aastep(0.0, sv));
+    tCol = mix(tCol, vec3(1.0, 0.75, 0.25), seam);
+    tMetal = seam; tRough = mix(0.5, 0.25, seam); tPeri = vec3(1.0, 0.75, 0.25); tIn = hsv(hue, 0.7, 0.4);
+  } else if (th < 9.5) { // gold: beaten metal
+    vec4 w = worley(P * 3.0, cells * 3.0);
+    tCol = mix(vec3(1.0, 0.72, 0.26), vec3(1.0, 0.56, 0.2), smoothstep(0.3, 0.8, n));
+    tMetal = 1.0; tRough = 0.22 + 0.2 * n; tBump = 0.0005 * w.x * (1.0 - smoothstep(0.2, 0.6, fwidth(P.x * 3.0))); tCoat = 0.0;
+    tPeri = vec3(1.0, 0.8, 0.4); tIn = vec3(0.7, 0.4, 0.1);
+  } else if (th < 10.5) { // opal: milky, with colours that turn as you move
+    float ndv = gNdv;
+    float h = hue + 0.9 * ndv + 0.5 * n + 0.15 * pnoise(P * 4.0, cells * 4.0);
+    vec3 fire = hsv(h, 0.75, 1.0);
+    tCol = mix(vec3(0.8, 0.86, 0.9), fire, 0.55);
+    tEmit = fire * 0.12 * (1.0 - ndv);
+    tRough = 0.16; tCoat = 0.8; tPeri = vec3(0.9, 0.95, 1.0); tIn = mix(vec3(0.8), fire, 0.4);
+  } else if (th < 11.5) { // glow-worm: lights that breathe in the dark
+    vec4 w = worley(P * 3.0, cells * 3.0);
+    float glow = smoothstep(0.3, 0.0, w.x) * step(0.35, w.z);
+    float pulse = 0.55 + 0.45 * sin(T * 1.8 + w.w * 31.0);
+    vec3 gc = hsv(0.42 + 0.22 * hue, 0.85, 1.0);
+    float vein = 1.0 - smoothstep(0.0, 0.05, w.y - w.x);
+    tCol = vec3(0.008, 0.03, 0.045) + gc * 0.15 * glow;
+    tEmit = gc * (glow * pulse * 3.0 + vein * 0.25);
+    tRough = 0.35; tPeri = gc; tIn = gc * 0.5;
+  } else if (th < 12.5) { // tie-dye
+    float r = a * 5.0 + 1.8 * n + 0.5 * sin(x * 6.2832 * 2.0 + a * 3.0);
+    tCol = hsv(hue + 0.22 * floor(r) + 0.1 * fract(r), 0.85, 0.9);
+    float ring = smoothstep(0.34, 0.5, abs(fract(r) - 0.5)) * (0.6 + 0.4 * pnoise(P * 5.0, cells * 5.0));
+    tCol = mix(tCol, vec3(0.95, 0.93, 0.9), ring * 0.75);
+    tRough = 0.7; tCoat = 0.0; tPeri = hsv(hue + 0.6, 0.8, 0.9); tIn = hsv(hue + 0.3, 0.7, 0.8);
+  } else if (th < 13.5) { // ice
+    vec4 w = worley(P * 2.0 + 0.4 * (n - 0.5), cells * 2.0);
+    float edge = 1.0 - smoothstep(0.0, 0.12, w.y - w.x);
+    tCol = mix(vec3(0.5, 0.78, 0.95) * (0.75 + 0.3 * w.z), vec3(0.95, 0.98, 1.0), edge);
+    tEmit = vec3(0.1, 0.25, 0.4) * (0.25 + 0.2 * w.z);
+    tRough = 0.07 + 0.25 * edge; tCoat = 1.0; tBump = 0.0005 * w.x; tPeri = vec3(0.92, 0.97, 1.0); tIn = vec3(0.3, 0.6, 0.9);
+  } else if (th < 14.5) { // honeycomb
+    vec4 w = worley(P * 2.0, cells * 2.0);
+    float cell = smoothstep(0.03, 0.11, w.y - w.x);
+    vec3 honey = hsv(0.09 + 0.03 * w.z, 0.92, 0.55 + 0.45 * w.w);
+    tCol = mix(vec3(0.1, 0.04, 0.008), honey, cell);
+    tEmit = honey * 0.22 * cell;
+    tRough = mix(0.6, 0.14, cell); tCoat = cell; tBump = 0.0005 * cell; tPeri = vec3(0.95, 0.65, 0.1); tIn = vec3(0.9, 0.5, 0.05);
+  } else if (th < 15.5) { // watermelon
+    float sx = x * 9.0 + 0.22 * sin(a * 17.0 + seed) + 0.5 * (n - 0.5);
+    float st = aastep(0.5, abs(fract(sx) - 0.5) * 2.0 + 0.25 * (pnoise(P * 4.0, cells * 4.0) - 0.5));
+    tCol = mix(vec3(0.015, 0.14, 0.02), vec3(0.3, 0.6, 0.12), st);
+    tRough = 0.3; tCoat = 0.5; tPeri = vec3(0.85, 0.95, 0.7); tIn = vec3(0.95, 0.12, 0.2);
+  } else { // pixel: big square blocks from a small palette
+    vec2 id = floor(P * 2.0);
+    id.x = mod(id.x, cells * 2.0);
+    float r1 = h12(id + seed), r2 = h12(id + seed + 5.7);
+    tCol = hsv(hue + floor(r1 * 4.0) * 0.07, 0.85, 0.3 + 0.7 * floor(r2 * 3.0 + 0.5) / 3.0);
+    vec2 f = abs(fract(P * 2.0) - 0.5);
+    tCol *= 1.0 - 0.5 * aastep(0.45, max(f.x, f.y));
+    float lit = step(0.93, h12(id + floor(T * 1.5) + 3.0));
+    tEmit = tCol * lit * 1.5;
+    tRough = 0.5; tPeri = hsv(hue + 0.5, 0.9, 0.9); tIn = hsv(hue + 0.5, 0.8, 0.4);
+  }
 }
 
 vec3 bumpNormal(vec3 N, vec3 vpos, float h) {
@@ -235,7 +375,7 @@ void plantSurface() {
   float pYouth = max(-t5.x, 0.0);
   vec3 brown = vec3(0.105, 0.05, 0.018);
   vec3 straw = vec3(0.42, 0.3, 0.1);
-  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3); gCoat = 0.0; gSSS = 0.3; gThick = 1.0; gSpec = 1.0; gCoatR = 0.3;
+  gBump = 0.0; gTrans = 0.0; gRimK = 1.0; gAO = 1.0; gTint = vec3(0.62, 1.0, 0.3); gCoat = 0.0; gSSS = 0.3; gThick = 1.0; gSpec = 1.0; gCoatR = 0.3; gMetal = 0.0; gEmit = vec3(0.0);
   float micro = h12(floor(vPUv * vec2(900.0, 900.0)));
   if (part < 0.5) { // stem
     vec4 t7 = lookTexel(7, row);
@@ -384,7 +524,7 @@ void plantSurface() {
     gTrans = k > 0.5 && k < 1.5 ? 0.5 : 0.0;
   } else { // pitcher parts
     vec4 t2 = lookTexel(2, row), t3 = lookTexel(3, row), t4 = lookTexel(4, row), t6 = lookTexel(6, row), t7 = lookTexel(7, row);
-    float kind = t0.a, cells = t1.a, seed = t3.a, contrast = t4.a * (1.0 - smoothstep(0.2, 0.85, pYouth)), aspect = t5.w, density = t7.x;
+    float kind = t0.a, cells = t1.a, seed = t3.a, contrast = t4.a * (1.0 - smoothstep(0.2, 0.85, pYouth)), aspect = t5.w, theme = floor(t7.x + 0.001), density = fract(t7.x) / 0.99;
     vec2 uvw = vLocal.xy;
     float a = uvw.y;
     float gloss = t5.y;
@@ -514,6 +654,26 @@ void plantSurface() {
       gCoat = 1.0;
       gSSS = 0.0;
     }
+    if (theme > 0.5 && part < 8.5) {
+      // a themed pitcher is painted over: its form, its joints and its life cycle stay as they are
+      themePaint(theme, vec2(uvw.x * cells, a * cells / aspect), uvw.x, a, seed, cells);
+      gEmit = tEmit;
+      if (part < 3.5) {
+        float tj = smoothstep(0.0, 0.16, a);
+        c = mix(t7.yzw, tCol, tj);
+        gEmit *= tj;
+      } else if (part < 4.5) {
+        c = tIn * mix(0.06, 0.8, pow(1.0 - vLocal.z, 1.5));
+        gEmit = tIn * 0.06 * dot(tEmit, vec3(0.33));
+      } else if (part < 5.5) {
+        float ribFade2 = 1.0 - smoothstep(0.2, 0.55, fwidth(vPUv.x * t6.a));
+        c = tPeri * (0.7 + 0.3 * mix(0.5, 0.5 + 0.5 * cos(vPUv.x * t6.a * 6.2832), ribFade2));
+        gEmit = tPeri * 0.12 * min(1.0, dot(tEmit, vec3(0.5)));
+      } else {
+        c = tCol;
+      }
+      if (part < 3.5 || part > 5.5) { gRough = tRough; gBump = tBump; gCoat = tCoat; gMetal = tMetal; gCoatR = 0.1; }
+    }
     if (pYouth > 0.0 && (part < 3.5 || (part > 4.5 && part < 6.5) || (part > 7.5 && part < 8.5))) {
       // a bud is plain yellow-green with a tawny down; its own colours come in from the mouth end as it inflates
       float fz = pnoise(vec2(uvw.x * cells * 9.0, a * 60.0), cells * 9.0);
@@ -560,16 +720,22 @@ void plantSurface() {
       gCoat *= 1.0 - smoothstep(0.1, 0.5, sl);
       gSSS *= 1.0 - 0.7 * sl;
       gSpec = 1.0 - 0.85 * smoothstep(0.1, 0.6, sl);
+      // the paint dies with the pitcher
+      gEmit *= 1.0 - smoothstep(0.0, 0.5, sl);
+      gMetal *= 1.0 - smoothstep(0.0, 0.5, sl);
       gBump += 0.0005 * sl * (b2 - 0.5) * (1.0 - smoothstep(0.1, 0.35, fwidth(a * 31.0)));
       // a husk is thin as paper and lets a dull amber light through
       if (part < 3.5 || part > 5.5) gThick = mix(gThick, 0.8, smoothstep(0.3, 0.8, sl));
     }
+    gEmit *= 1.0 - smoothstep(0.15, 0.8, pYouth);
+    gMetal *= 1.0 - smoothstep(0.15, 0.8, pYouth);
     gAlbedo = c;
   }
 }
 `;
 
 const FRAG_COLOR = /* glsl */ `
+gNdv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
 plantSurface();
 diffuseColor.rgb = gAlbedo * (1.0 - 0.12 * uWet);
 `;
@@ -635,6 +801,7 @@ const FRAG_LIGHTS_END = /* glsl */ `
   // rim light
   float facing = clamp(dot(normal, uBackDir) * 0.5 + 0.5, 0.0, 1.0);
   reflectedLight.directSpecular += uRimCol * fres * gRimK * gSpec * (0.25 + 0.75 * facing) * (1.0 - 0.75 * gRough) * 0.7;
+  totalEmissiveRadiance += gEmit;
   if (abs(vMeta.x - uSelRow) < 0.5) {
     totalEmissiveRadiance += vec3(1.0, 0.82, 0.45) * (0.05 + fres * 0.9) * (0.65 + 0.35 * sin(uPulse));
   }
@@ -706,6 +873,7 @@ export function createPlantMaterials(look: LookTable): PlantMaterials {
         .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
         .replace('#include <color_fragment>', '#include <color_fragment>\n' + FRAG_COLOR)
         .replace('#include <roughnessmap_fragment>', FRAG_ROUGH)
+        .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;')
         .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + FRAG_NORMAL)
         .replace('#include <lights_fragment_begin>', 'gKeyShadow = 1.0;\n' + lightsBegin())
         .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FRAG_LIGHTS_END);

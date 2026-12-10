@@ -29,6 +29,8 @@ export function makeGenome(seed: number): Genome {
     stemLook: { green: palette.stem, wood: palette.wood, woodStart: rng.range(22, 30), woodSpan: rng.range(25, 40) },
     flowerLook: { tepal: palette.flower, stalk: hsl(0.2, 0.4, 0.38), anther: hsl(0.14, 0.8, 0.6) },
     tendrilColor: palette.tendril,
+    // most plants throw the odd sport; a few are thoroughly unstable (drawn last, so older traits are undisturbed)
+    mutation: rng.chance(0.25) ? rng.range(0.2, 0.45) : rng.range(0.03, 0.14),
   };
 }
 

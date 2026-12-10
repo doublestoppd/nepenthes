@@ -5,8 +5,14 @@ import type { PitcherShape } from './pitcher';
 /** sRGB colour, components 0..1 */
 export type RGB = [number, number, number];
 
-export type PatternKind = 'none' | 'speckled' | 'blotched' | 'leopard' | 'striped' | 'tiger' | 'veined' | 'flushed' | 'dipped';
-export const PATTERNS: readonly PatternKind[] = ['none', 'speckled', 'blotched', 'leopard', 'striped', 'tiger', 'veined', 'flushed', 'dipped'];
+export type PatternKind = 'none' | 'speckled' | 'blotched' | 'leopard' | 'striped' | 'tiger' | 'veined' | 'flushed' | 'dipped' | 'marbled' | 'eyed';
+export const PATTERNS: readonly PatternKind[] = ['none', 'speckled', 'blotched', 'leopard', 'striped', 'tiger', 'veined', 'flushed', 'dipped', 'marbled', 'eyed'];
+
+/**
+ * Themes repaint one pitcher in a style that makes no attempt at realism. Theme 0 is the pitcher's natural look;
+ * the rest are numbered from 1 in this order (the shader paints them by number).
+ */
+export const THEMES: readonly string[] = ['nebula', 'rainbow', 'lava', 'neon grid', 'candy cane', 'polka dot', 'zebra', 'harlequin', 'gold', 'opal', 'glow-worm', 'tie-dye', 'ice', 'honeycomb', 'watermelon', 'pixel'];
 
 export interface PitcherLook {
   pattern: PatternKind;
@@ -29,6 +35,8 @@ export interface PitcherLook {
   /** 0..1 soft blush of the mark colour toward the top */
   flush: number;
   seed: number;
+  /** 0 or absent = natural; otherwise 1 + an index into THEMES */
+  theme?: number;
 }
 
 export interface LeafLook {
@@ -64,7 +72,7 @@ function put(out: Float32Array, texel: number, c: RGB, a: number): void {
   out[texel * 4 + 3] = a;
 }
 
-export function encodePitcherLook(look: PitcherLook, shape: PitcherShape, senescence: number, out = new Float32Array(LOOK_ROW_FLOATS)): Float32Array {
+export function encodePitcherLook(look: PitcherLook, shape: PitcherShape, senescence: number, out = new Float32Array(LOOK_ROW_FLOATS), theme = look.theme ?? 0): Float32Array {
   let rmax = 0;
   for (const r of shape.profile) rmax = Math.max(rmax, r);
   put(out, 0, look.base, PATTERNS.indexOf(look.pattern));
@@ -77,7 +85,8 @@ export function encodePitcherLook(look: PitcherLook, shape: PitcherShape, senesc
   out[22] = look.flush;
   out[23] = 2 * Math.PI * rmax; // circumference / height: keeps pattern cells roughly square
   put(out, 6, look.lid, shape.ribs);
-  out[28] = look.density;
+  // (the theme rides in the whole part of the density float)
+  out[28] = Math.max(0, Math.round(theme)) + Math.min(1, Math.max(0, look.density)) * 0.99;
   out[29] = 0;
   out[30] = 0;
   out[31] = 0;
