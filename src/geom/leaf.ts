@@ -56,7 +56,8 @@ const ACROSS = [-1, -0.9, -0.66, -0.36, -0.1, 0, 0.1, 0.36, 0.66, 0.9, 1];
 export function leafMidrib(shape: LeafShape, place: LeafPlacement, pose: LeafPose, segments = LEAF_SEGMENTS): Midrib {
   const g = clamp01(pose.grow);
   const e = g * g * (3 - 2 * g);
-  const L = shape.length * mix(0.06, 1, e);
+  // from nothing: a new leaf pushes out of the growing tip, it does not appear part-made
+  const L = shape.length * mix(0.003, 1, e);
   const open = smoothstep(0.05, 0.85, g);
   // a young leaf stands along the stem and reclines as it unfurls
   let d = norm(lerp3(place.stemDir, place.dir, mix(0.25, 1, open)));
@@ -114,7 +115,8 @@ export function leafHalfWidth(shape: LeafShape, t: number, pose: LeafPose): numb
   // at the stem the wings start from nothing, so the leaf joins by its round midrib rather than as a flat sheet
   const rise = smoothstep(0, 0.1, t);
   const clasp = shape.clasp * 0.22 * (0.3 + 0.7 * g) * Math.sin(Math.PI * Math.min(1, t / 0.2)) * (t < 0.2 ? 1 : 0);
-  return Math.max((W * w + clasp) * rise, shape.tipRadius * 0.4);
+  const emerge = smoothstep(0, 0.12, g);
+  return Math.max((W * w + clasp) * rise, shape.tipRadius * 0.4) * mix(0.1, 1, emerge);
 }
 
 export interface LeafAnchors {

@@ -118,7 +118,8 @@ export function buildLeafUnit(solid: MeshBuilder, sheet: MeshBuilder, leaf: Leaf
   const taper = !p ? 1 : clamp01((p.startAt - 0.5 - t) / 4);
   const mid = a.midrib;
   const segs = mid.p.length - 1;
-  const gs = mix(0.3, 1, lp.grow);
+  // the strand thickens from a thread as the leaf emerges
+  const gs = mix(0.3, 1, lp.grow) * mix(0.12, 1, smoothstep(0, 0.12, lp.grow));
   const rs = mix(0.55, 1, tg);
   const rTip = (td ? td.r0 : leaf.shape.tipRadius) * (td && tg > 0 ? rs : gs);
   // radius of the stem at this node (the leaf's clasp width was derived from it): the strand is never thicker than the stem it grows from
