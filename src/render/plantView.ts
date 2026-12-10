@@ -21,6 +21,8 @@ interface Unit {
   sheet: MeshData | null;
   settled: boolean;
   inStatic: boolean;
+  /** where its triangles are in the settled meshes, while it is in them */
+  sr?: { solid: [number, number] | null; sheet: [number, number] | null };
   seen: number;
   an?: LeafUnitAnchors;
   /** frame a rebuild was asked for from the background builder, 0 when none is outstanding */
@@ -71,6 +73,13 @@ class MergedMesh {
   private vcap = 0;
   private icap = 0;
   tris = 0;
+  /** vertices and indices in use, and how many of those indices have been blanked out by erase() */
+  private nv = 0;
+  private ni = 0;
+  wasted = 0;
+  get used(): number {
+    return this.ni;
+  }
   constructor(material: THREE.Material, depth: THREE.Material, private dynamic: boolean) {
     this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
     this.mesh.castShadow = true;
@@ -79,7 +88,10 @@ class MergedMesh {
     this.mesh.customDepthMaterial = depth;
     this.mesh.visible = false;
   }
-  set(parts: MeshData[]): void {
+  /** Replace everything. Returns where each part's triangles now are: [first index, count]. */
+  set(parts: MeshData[]): [number, number][] {
+    const ranges: [number, number][] = [];
+    this.nv = this.ni = this.wasted = 0;
     let nv = 0, ni = 0;
     for (const p of parts) {
       nv += p.vertexCount;
@@ -88,7 +100,7 @@ class MergedMesh {
     this.tris = ni / 3;
     if (nv === 0) {
       this.mesh.visible = false;
-      return;
+      return ranges;
     }
     let g = this.mesh.geometry;
     if (nv > this.vcap || ni > this.icap) {
@@ -112,6 +124,7 @@ class MergedMesh {
       for (const [key, name, size] of ATTRS) (g.getAttribute(name).array as Float32Array).set(p[key] as Float32Array, v * size);
       const src = p.index;
       for (let k = 0; k < p.indexCount; k++) index[i + k] = src[k]! + v;
+      ranges.push([i, p.indexCount]);
       v += p.vertexCount;
       i += p.indexCount;
     }
@@ -126,6 +139,51 @@ class MergedMesh {
     g.index!.needsUpdate = true;
     g.setDrawRange(0, ni);
     this.mesh.visible = true;
+    this.nv = nv;
+    this.ni = ni;
+    return ranges;
+  }
+  /**
+   * Add parts after what is already there, sending only the new data to the graphics card. Null if they do not fit
+   * (the caller then replaces everything, which also makes more room).
+   */
+  append(parts: MeshData[]): [number, number][] | null {
+    let nv = 0, ni = 0;
+    for (const p of parts) {
+      nv += p.vertexCount;
+      ni += p.indexCount;
+    }
+    if (this.nv === 0 || this.nv + nv > this.vcap || this.ni + ni > this.icap) return null;
+    const g = this.mesh.geometry, index = g.index!.array as Uint32Array, ranges: [number, number][] = [];
+    let v = this.nv, i = this.ni;
+    for (const p of parts) {
+      for (const [key, name, size] of ATTRS) (g.getAttribute(name).array as Float32Array).set(p[key] as Float32Array, v * size);
+      const src = p.index;
+      for (let k = 0; k < p.indexCount; k++) index[i + k] = src[k]! + v;
+      ranges.push([i, p.indexCount]);
+      v += p.vertexCount;
+      i += p.indexCount;
+    }
+    for (const [, name, size] of ATTRS) {
+      const a = g.getAttribute(name) as THREE.BufferAttribute;
+      a.addUpdateRange(this.nv * size, nv * size);
+      a.needsUpdate = true;
+    }
+    g.index!.addUpdateRange(this.ni, ni);
+    g.index!.needsUpdate = true;
+    this.nv += nv;
+    this.ni += ni;
+    this.tris = this.ni / 3;
+    g.setDrawRange(0, this.ni);
+    return ranges;
+  }
+  /** Stop drawing one part: its triangles are collapsed in place. The space comes back at the next set(). */
+  erase(r: [number, number]): void {
+    const idx = this.mesh.geometry.index!;
+    (idx.array as Uint32Array).fill(0, r[0], r[0] + r[1]);
+    idx.addUpdateRange(r[0], r[1]);
+    idx.needsUpdate = true;
+    this.wasted += r[1];
   }
 }
 
@@ -145,7 +203,6 @@ export class PlantView {
   private sheetB = new MeshBuilder(1 << 11, 1 << 13);
   private frame = 0;
   private lastStaticAt = -1e9;
-  private staticKey = '';
   private lookT = -1e9;
   private lastT = -1e9;
   private shuffle = 0;
@@ -181,9 +238,8 @@ export class PlantView {
     this.roomsKey = -1;
     this.units.clear();
     this.spots.clear();
-    // not a key any set of units can produce, so the merged meshes of the previous plant are always replaced,
-    // even when the new plant has nothing settled yet
-    this.staticKey = '?';
+    // the merged meshes of the previous plant are always replaced, even when the new plant has nothing settled yet
+    this.staticFull = true;
     this.lastStaticAt = -1e9;
     this.lookT = -1e9;
     this.humid = -1;
@@ -248,8 +304,8 @@ export class PlantView {
       u.sheet = this.sheetB.nv ? this.sheetB.finish() : null;
       u.sig = sig;
       rebuilt++;
-      if (u.inStatic) membershipChanged = true;
-      else dynDirty = true;
+      this.dropStatic(u);
+      dynDirty = true;
     };
     // meshes that came back from the background builder since the last frame
     if (this.inbox.length) {
@@ -265,8 +321,8 @@ export class PlantView {
           u.sig = r.sig;
           if (r.an) u.an = r.an;
           rebuilt++;
-          if (u.inStatic) membershipChanged = true;
-          else dynDirty = true;
+          this.dropStatic(u);
+          dynDirty = true;
         }
       }
       this.inbox = [];
@@ -350,52 +406,42 @@ export class PlantView {
     // drop units that are no longer visible (shed, or time moved backwards)
     for (const [key, u] of this.units) {
       if (u.seen !== this.frame) {
+        this.dropStatic(u);
         this.units.delete(key);
+        dynDirty = true;
         membershipChanged = true;
       }
     }
 
-    // static batch: settled units. Re-merge when membership changes, but not more than a few times a second.
-    let staticStale = false;
-    if (membershipChanged) {
-      let key = '';
-      for (const [k, u] of this.units) if (u.settled) key += k + ':' + u.sig + ';';
-      staticStale = key !== this.staticKey;
-      if (staticStale && now - this.lastStaticAt > 0.35) {
-        const solids: MeshData[] = [], sheets: MeshData[] = [];
-        for (const u of this.units.values()) {
-          u.inStatic = u.settled;
-          if (!u.settled) continue;
-          if (u.solid) solids.push(u.solid);
-          if (u.sheet) sheets.push(u.sheet);
+    // Settled organs live in two meshes that are almost never sent to the graphics card again. An organ that settles
+    // is added at the end (only its own data is sent); one that leaves (it starts to wither, or is shed) has its
+    // triangles collapsed in place. Everything is repacked only when too much has been collapsed or there is no room.
+    if (membershipChanged || this.staticFull) {
+      const fresh: Unit[] = [];
+      for (const u of this.units.values()) {
+        if (u.inStatic && !u.settled) {
+          this.dropStatic(u);
+          dynDirty = true;
+        } else if (u.settled && !u.inStatic) fresh.push(u);
+      }
+      const waste = this.staticSolid.wasted + this.staticSheet.wasted, used = this.staticSolid.used + this.staticSheet.used;
+      if (this.staticFull || (waste > 20000 && waste > 0.35 * used)) fresh.length = 0, this.remergeStatic(), (dynDirty = true);
+      else if (fresh.length && now - this.lastStaticAt > 0.2) {
+        const so = fresh.filter((u) => u.solid), sh = fresh.filter((u) => u.sheet);
+        const a = so.length ? this.staticSolid.append(so.map((u) => u.solid!)) : [], b = sh.length ? this.staticSheet.append(sh.map((u) => u.sheet!)) : [];
+        if (!a || !b) this.remergeStatic();
+        else {
+          for (const u of fresh) {
+            u.inStatic = true;
+            u.sr = { solid: null, sheet: null };
+          }
+          so.forEach((u, k) => (u.sr!.solid = a[k]!));
+          sh.forEach((u, k) => (u.sr!.sheet = b[k]!));
         }
-        this.staticSolid.set(solids);
-        this.staticSheet.set(sheets);
-        this.staticKey = key;
         this.lastStaticAt = now;
-        staticStale = false;
-        dynDirty = true;
-      } else {
         dynDirty = true;
       }
-    } else if (this.pendingStatic && now - this.lastStaticAt > 0.35) {
-      // a re-merge was postponed by the throttle: do it now
-      const solids: MeshData[] = [], sheets: MeshData[] = [];
-      let key = '';
-      for (const [k, u] of this.units) {
-        u.inStatic = u.settled;
-        if (!u.settled) continue;
-        key += k + ':' + u.sig + ';';
-        if (u.solid) solids.push(u.solid);
-        if (u.sheet) sheets.push(u.sheet);
-      }
-      this.staticSolid.set(solids);
-      this.staticSheet.set(sheets);
-      this.staticKey = key;
-      this.lastStaticAt = now;
-      dynDirty = true;
     }
-    this.pendingStatic = staticStale;
 
     if (dynDirty) {
       const solids: MeshData[] = [], sheets: MeshData[] = [];
@@ -426,7 +472,31 @@ export class PlantView {
     this.stats.units = this.units.size;
     this.stats.rebuilt = rebuilt;
   }
-  private pendingStatic = false;
+  /** set when the settled meshes must be rebuilt from nothing (a new plant) */
+  private staticFull = true;
+  /** Take a unit out of the settled meshes, if it is in them. */
+  private dropStatic(u: Unit): void {
+    if (!u.inStatic) return;
+    if (u.sr?.solid) this.staticSolid.erase(u.sr.solid);
+    if (u.sr?.sheet) this.staticSheet.erase(u.sr.sheet);
+    u.inStatic = false;
+    u.sr = undefined;
+  }
+  /** Rebuild the settled meshes from every settled unit. */
+  private remergeStatic(): void {
+    const so: Unit[] = [], sh: Unit[] = [];
+    for (const u of this.units.values()) {
+      u.inStatic = u.settled;
+      u.sr = u.settled ? { solid: null, sheet: null } : undefined;
+      if (!u.settled) continue;
+      if (u.solid) so.push(u);
+      if (u.sheet) sh.push(u);
+    }
+    const a = this.staticSolid.set(so.map((u) => u.solid!)), b = this.staticSheet.set(sh.map((u) => u.sheet!));
+    so.forEach((u, k) => (u.sr!.solid = a[k]!));
+    sh.forEach((u, k) => (u.sr!.sheet = b[k]!));
+    this.staticFull = false;
+  }
   private humid = -1;
   private lookHumid = -1;
   private lastNow = 0;
