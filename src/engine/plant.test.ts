@@ -6,7 +6,7 @@ import { advance, allLeaves, allPitchers, createPlant, feedPitcher, livePitchers
 import { segSegDist } from './collide';
 import { canFeed, leafPose } from './timeline';
 import type { PlantState } from './types';
-import { solidPenetration, trellisBars, WORLD } from './world';
+import { solidPenetration, supportStems, WORLD } from './world';
 
 function grow(seed: number, days: number, care = true): PlantState {
   const st = createPlant(seed);
@@ -109,7 +109,7 @@ describe('growth engine', () => {
     for (const seed of [3, 8, 21]) {
       const st = grow(seed, 120);
       const live = livePitchers(st);
-      const bars = trellisBars();
+      const bars = supportStems();
       const sph = live.map((x) => pitcherSpheres(x.pitcher.shape, x.pitcher.frame));
       for (const s of sph) {
         for (const q of s) expect(solidPenetration(q.c, q.r * 0.92)).toBeLessThan(0.004);
@@ -129,9 +129,9 @@ describe('growth engine', () => {
     const st = grow(13, 150);
     for (const axis of st.axes)
       for (const n of axis.nodes) {
-        expect(Math.abs(n.pos[0])).toBeLessThan(WORLD.trellisHalfW + 0.05);
-        expect(n.pos[2]).toBeGreaterThan(WORLD.trellisZ);
-        expect(n.pos[1]).toBeLessThan(WORLD.trellisTopY + 0.1);
+        expect(Math.abs(n.pos[0])).toBeLessThan(WORLD.supportHalfW + 0.05);
+        expect(n.pos[2]).toBeGreaterThan(WORLD.supportZ);
+        expect(n.pos[1]).toBeLessThan(WORLD.supportTopY + 0.1);
       }
   });
 

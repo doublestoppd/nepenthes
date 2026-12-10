@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/vec';
 import { advance, allLeaves, createPlant } from '../engine/grow';
-import { WORLD, potRadiusAt, trellisBars } from '../engine/world';
+import { supportStems } from '../engine/world';
 import type { MeshBuilder } from '../geom/mesh';
 import { buildAxis, buildLeafUnit, buildPlant, writeLooks } from '../plantmesh/assemble';
 import type { LookTable } from '../render/plantMaterial';
@@ -55,7 +55,7 @@ export function buildLabOrgans(set: string, seed: number, solid: MeshBuilder, sh
   buildPlant(st, t, solid, sheet);
   const extras: THREE.Object3D[] = [];
   const iron = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.6, metalness: 0.6 });
-  for (const b of trellisBars()) {
+  for (const b of supportStems()) {
     const a = new THREE.Vector3(...b.a), c = new THREE.Vector3(...b.b);
     const m = new THREE.Mesh(new THREE.CylinderGeometry(b.r, b.r, a.distanceTo(c), 8), iron);
     m.position.copy(a).add(c).multiplyScalar(0.5);
@@ -63,17 +63,10 @@ export function buildLabOrgans(set: string, seed: number, solid: MeshBuilder, sh
     m.castShadow = true;
     extras.push(m);
   }
-  const terracotta = new THREE.MeshStandardMaterial({ color: 0xb5673e, roughness: 0.85, side: THREE.DoubleSide });
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(WORLD.potTopR, potRadiusAt(-1), WORLD.potH, 40, 1, true), terracotta);
-  pot.position.y = WORLD.potRimY - WORLD.potH / 2;
-  pot.castShadow = pot.receiveShadow = true;
-  const soil = new THREE.Mesh(new THREE.CircleGeometry(WORLD.potTopR - WORLD.potWall, 40), new THREE.MeshStandardMaterial({ color: 0x3a2c20, roughness: 1 }));
-  soil.rotation.x = -Math.PI / 2;
-  soil.receiveShadow = true;
-  const shelf = new THREE.Mesh(new THREE.CylinderGeometry(WORLD.pedestalR, WORLD.pedestalR, 0.012, 48), iron);
-  shelf.position.set(0, WORLD.shelfY - 0.006, 0);
-  shelf.receiveShadow = true;
-  extras.push(pot, soil, shelf);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(0.4, 48), new THREE.MeshStandardMaterial({ color: 0x2f3a1c, roughness: 1 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  extras.push(ground);
   const top = Number(q.get('top') ?? 1.2);
-  return { x: 0.45, y: top - WORLD.shelfY, cy: (top + WORLD.shelfY) / 2, extras, floorY: WORLD.shelfY - 0.3 };
+  return { x: 0.45, y: top + 0.1, cy: (top - 0.1) / 2, extras, floorY: -0.3 };
 }

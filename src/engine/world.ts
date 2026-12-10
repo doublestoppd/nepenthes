@@ -1,42 +1,27 @@
-// Fixed surroundings the plant reacts to: the pot, the pedestal it stands on, and the trellis stuck in the pot.
+// Fixed surroundings the plant reacts to: the mossy ground it is rooted in and the shrub it climbs.
 // Pure data shared by the growth engine (collisions, support) and the renderer.
-// Origin = centre of the soil surface. Units are metres, y is up, +z faces the viewer.
+// Origin = where the plant comes out of the moss. Units are metres, y is up.
 import { type Vec3, clamp } from '../core/vec';
 
 export const WORLD = {
   soilY: 0,
-  potRimY: 0.02,
-  potTopR: 0.135,
-  potBotR: 0.095,
-  potH: 0.17,
-  potWall: 0.011,
-  /** how far the rolled lip stands out from the wall */
-  potLip: 0.008,
-  /** how far the moss can stand above soilY */
+  /** how far the moss can stand above the ground surface */
   soilMound: 0.004,
-  saucerR: 0.155,
-  saucerH: 0.022,
-  /** top surface of the pedestal (the name is from when the pot stood on a shelf) */
-  shelfY: -0.172,
-  /** radius of the pedestal's round top */
-  pedestalR: 0.25,
-  /** the trellis is a flat panel standing in the soil toward the back of the pot */
-  trellisZ: -0.085,
-  /** half its width at full spread, and at soil level where its feet stand inside the pot */
-  trellisHalfW: 0.23,
-  trellisFootHalfW: 0.11,
+  /** the shrub's stems stand roughly in a plane just behind the plant */
+  supportZ: -0.085,
+  /** half its width at full spread, and at the ground where its stems come up close together */
+  supportHalfW: 0.23,
+  supportFootHalfW: 0.11,
   /** height by which it has spread to full width */
-  trellisSpreadY: 0.42,
-  trellisSpringY: 0.84,
-  trellisTopY: 1.06,
-  barR: 0.0055,
-  floorY: -1.02,
-  /** height the lamp's cord comes down from */
-  ceilingY: 1.95,
+  supportSpreadY: 0.42,
+  supportSpringY: 0.84,
+  supportTopY: 1.06,
+  /** typical radius of one of its stems */
+  barR: 0.006,
 } as const;
 
-/** WORLD as it was laid out before the pot got its own trellis. A plant saved in an older world is regrown. */
-export const WORLD_VERSION = 2;
+/** Layout of the surroundings. A plant saved in an older layout (pot and trellis) is regrown here. */
+export const WORLD_VERSION = 3;
 
 export interface Capsule {
   a: Vec3;
@@ -49,104 +34,113 @@ export interface Capsule {
 }
 export const enum CapKind { stem = 0, bar = 1, leaf = 2, pitcher = 3, tendril = 4 }
 
-/** Height of the trellis arch at horizontal position x. */
+/** Height the shrub reaches at horizontal position x: the plant stops climbing there. */
 export function archY(x: number): number {
-  const u = clamp(x / WORLD.trellisHalfW, -1, 1);
-  return WORLD.trellisSpringY + (WORLD.trellisTopY - WORLD.trellisSpringY) * Math.sqrt(Math.max(0, 1 - u * u));
+  const u = clamp(x / WORLD.supportHalfW, -1, 1);
+  return WORLD.supportSpringY + (WORLD.supportTopY - WORLD.supportSpringY) * Math.sqrt(Math.max(0, 1 - u * u));
 }
 
-export const TRELLIS_TAG = -2;
+export const SUPPORT_TAG = -2;
 
-/** Half-width of the trellis panel at height y: it fans out from its feet in the pot to full width. */
-export function trellisHalfWAt(y: number): number {
-  const W = WORLD, t = clamp(y / W.trellisSpreadY, 0, 1);
-  return W.trellisFootHalfW + (W.trellisHalfW - W.trellisFootHalfW) * t * t * (3 - 2 * t);
+/** Half-width of the shrub at height y: its stems fan out from the ground to full width. */
+export function supportHalfWAt(y: number): number {
+  const W = WORLD, t = clamp(y / W.supportSpreadY, 0, 1);
+  return W.supportFootHalfW + (W.supportHalfW - W.supportFootHalfW) * t * t * (3 - 2 * t);
 }
 
-/** How far below the soil the trellis's feet go. */
-export const TRELLIS_FOOT_DEPTH = 0.11;
+/** One woody stem or twig of the shrub: a crooked line of points with a radius at each. */
+export interface SupportStem {
+  pts: Vec3[];
+  r: number[];
+}
 
 /**
- * Rods of the trellis, as capsules. The renderer draws exactly these.
- * Five uprights fan out from the pot; the three inner ones stand in the soil, the outer two start at the first rail.
+ * The shrub the plant scrambles up: five crooked stems rising out of the moss and fanning apart, with side twigs that
+ * cross from one stem to the next. Always the same shrub (it does not depend on the plant's seed).
  */
-export function trellisBars(): Capsule[] {
-  const W = WORLD, z = W.trellisZ, out: Capsule[] = [];
-  const rails = [0.13, 0.37, 0.61];
-  const push = (a: Vec3, b: Vec3, r: number): void => {
-    out.push({ a, b, r, tag: TRELLIS_TAG, kind: CapKind.bar });
+export function supportShape(): SupportStem[] {
+  const W = WORLD, out: SupportStem[] = [];
+  let seed = 20231;
+  const rnd = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
   };
+  const stems: { x: (y: number) => number; z: (y: number) => number; top: number }[] = [];
   for (const u of [-1, -0.5, 0, 0.5, 1]) {
-    const y0 = Math.abs(u) > 0.75 ? rails[0]! : -TRELLIS_FOOT_DEPTH;
-    // the fan is a gentle curve, laid out in short straight pieces; above it the upright runs straight to the arch
-    const ys: number[] = [y0];
-    for (let k = 1; k <= 8; k++) {
-      const y = (k / 8) * W.trellisSpreadY;
-      if (y > y0 + 0.01) ys.push(y);
+    const p1 = rnd() * 6.3, p2 = rnd() * 6.3, p3 = rnd() * 6.3, p4 = rnd() * 6.3;
+    const top = archY(u * W.supportHalfW) - rnd() * 0.05;
+    // the wobble dies out toward the ground so the stems come up where the layout says
+    const x = (y: number): number => u * supportHalfWAt(y) + clamp(y / 0.15, 0, 1) * (0.013 * Math.sin(y * 12 + p1) + 0.006 * Math.sin(y * 27 + p2));
+    const z = (y: number): number => W.supportZ + clamp(y / 0.15, 0, 1) * (0.011 * Math.sin(y * 10 + p3) + 0.005 * Math.sin(y * 23 + p4));
+    stems.push({ x, z, top });
+    const n = Math.ceil((top + 0.06) / 0.055), pts: Vec3[] = [], r: number[] = [];
+    const r0 = u === 0 ? 0.0095 : 0.008;
+    for (let k = 0; k <= n; k++) {
+      const y = -0.06 + ((top + 0.06) * k) / n;
+      pts.push([x(y), y, z(y)]);
+      r.push(r0 + (0.004 - r0) * clamp(y / top, 0, 1));
     }
-    ys.push(archY(u * W.trellisHalfW));
-    for (let k = 0; k + 1 < ys.length; k++) push([u * trellisHalfWAt(ys[k]!), ys[k]!, z], [u * trellisHalfWAt(ys[k + 1]!), ys[k + 1]!, z], W.barR);
+    out.push({ pts, r });
   }
-  for (const y of rails) push([-trellisHalfWAt(y), y, z], [trellisHalfWAt(y), y, z], W.barR * 0.85);
-  push([-W.trellisHalfW, W.trellisSpringY, z], [W.trellisHalfW, W.trellisSpringY, z], W.barR * 0.85);
-  const n = 14;
-  for (let i = 0; i < n; i++) {
-    const x0 = W.trellisHalfW * Math.cos(Math.PI * (i / n)), x1 = W.trellisHalfW * Math.cos(Math.PI * ((i + 1) / n));
-    push([x0, archY(x0), z], [x1, archY(x1), z], W.barR);
+  // side twigs: each leaves one stem and slants up past its neighbour, ending a little beyond it
+  for (let i = 0; i + 1 < stems.length; i++) {
+    let y = 0.13 + rnd() * 0.1;
+    let flip = rnd() < 0.5;
+    while (y < Math.min(stems[i]!.top, stems[i + 1]!.top) - 0.16) {
+      const from = flip ? stems[i + 1]! : stems[i]!, to = flip ? stems[i]! : stems[i + 1]!;
+      const rise = 0.05 + rnd() * 0.07, y1 = y + rise;
+      const a: Vec3 = [from.x(y), y, from.z(y)], b: Vec3 = [to.x(y1), y1, to.z(y1)];
+      const over = 1 + (0.025 + rnd() * 0.035) / Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const pts: Vec3[] = [], r: number[] = [];
+      for (let k = 0; k <= 4; k++) {
+        const t = (k / 4) * over;
+        // a slight sag in the middle
+        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - 0.008 * Math.sin(Math.PI * Math.min(1, t)), a[2] + (b[2] - a[2]) * t]);
+        r.push(0.0045 - 0.0012 * (k / 4));
+      }
+      out.push({ pts, r });
+      y += 0.2 + rnd() * 0.1;
+      flip = !flip;
+    }
   }
   return out;
 }
 
-/** Pot wall radius at height y. */
-export function potRadiusAt(y: number): number {
-  const t = clamp((y - (WORLD.potRimY - WORLD.potH)) / WORLD.potH, 0, 1);
-  return WORLD.potBotR + (WORLD.potTopR - WORLD.potBotR) * t;
+/** The shrub as capsules, for collisions and for tendrils to grip. The renderer draws the same lines as smooth wood. */
+export function supportStems(): Capsule[] {
+  const out: Capsule[] = [];
+  for (const s of supportShape()) {
+    for (let k = 0; k + 1 < s.pts.length; k++) out.push({ a: s.pts[k]!, b: s.pts[k + 1]!, r: (s.r[k]! + s.r[k + 1]!) / 2, tag: SUPPORT_TAG, kind: CapKind.bar });
+  }
+  return out;
 }
 
-/** Outside radius of the pot at height y, including the rolled lip the renderer draws round the top. */
-export function potOuterAt(y: number): number {
-  return potRadiusAt(y) + (y > WORLD.potRimY - 0.03 ? WORLD.potLip : 0);
-}
+const sm = (a: number, b: number, x: number): number => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 /**
- * How far a sphere (centre p, radius r) intrudes into the fixed solids:
- * soil, pot wall, saucer, pedestal top. 0 when clear.
+ * Height of the ground at (x, z). The plant stands on a low mossy hummock on a ridge: the ground is gently lumpy near
+ * it and falls away all round, then rolls on into the forest.
  */
-export function solidPenetration(p: Vec3, r: number): number {
-  const W = WORLD;
-  let pen = 0;
-  const rho = Math.hypot(p[0], p[2]);
-  if (p[1] >= W.potRimY && p[1] - r < W.potRimY) {
-    // above the pot, reaching down onto its rim: the rim is a flat ring between the inner and outer edges
-    const inner = W.potTopR - W.potWall, outer = W.potTopR + W.potLip;
-    const dx = rho < inner ? inner - rho : rho > outer ? rho - outer : 0;
-    pen = Math.max(pen, r - Math.hypot(dx, p[1] - W.potRimY));
-  }
-  if (p[1] - r < W.potRimY) {
-    const inner = potRadiusAt(Math.min(p[1], W.potRimY)) - W.potWall;
-    if (rho < inner) {
-      // inside the pot: the moss stands a little proud of the nominal soil level
-      pen = Math.max(pen, W.soilY + W.soilMound - (p[1] - r));
-      pen = Math.max(pen, rho + r - inner > 0 && p[1] < W.potRimY ? Math.min(rho + r - inner, W.potRimY - (p[1] - r)) : 0);
-    } else if (p[1] > W.potRimY - W.potH - 0.001) {
-      // the wall itself, or just outside it: measured to the widest the pot gets over the sphere's height
-      const top = Math.min(p[1] + r, W.potRimY - 0.0005);
-      const d = rho - Math.max(potOuterAt(p[1]), potOuterAt(top));
-      if (d < r) pen = Math.max(pen, Math.min(r - d, W.potRimY - (p[1] - r)));
-    }
-  }
-  // saucer
-  if (p[1] - r < W.shelfY + W.saucerH && rho < W.saucerR + r) pen = Math.max(pen, Math.min(W.shelfY + W.saucerH - (p[1] - r), W.saucerR + r - rho));
-  // pedestal top
-  if (rho < W.pedestalR + r && p[1] > W.shelfY - 0.03) pen = Math.max(pen, W.shelfY - (p[1] - r));
-  return Math.max(0, pen);
+export function terrainY(x: number, z: number): number {
+  const rho = Math.hypot(x, z);
+  const lumps = 0.006 * (Math.sin(9 * x + 1) * Math.cos(8 * z + 2) - Math.sin(1) * Math.cos(2)) + 0.004 * Math.sin(17 * x - 3 * z);
+  const hummock = -0.05 * sm(0.12, 0.7, rho);
+  const far = sm(0.8, 5, rho);
+  const roll = 0.22 * Math.sin(0.55 * x + 1.3) * Math.cos(0.47 * z - 0.4) + 0.12 * Math.sin(1.3 * x - 0.9 * z + 2);
+  // rougher ground away from the plant: hummocks and hollows a stride across
+  const rough = 0.07 * Math.sin(3.1 * x + 0.7 * z + 0.5) * Math.sin(2.7 * z - 1.1 * x + 1.9) + 0.035 * Math.sin(6.3 * x - 2.2 * z) * Math.cos(5.1 * z + 1.7 * x);
+  return lumps * (1 - 0.5 * far) + rough * far + hummock - 0.5 * far + roll * sm(1.5, 6, rho) - 0.9 * sm(7, 16, rho) * (0.5 + 0.5 * Math.sin(0.21 * x + 0.5));
 }
 
-/** Height of the surface an object would rest on at (x,z): soil, pedestal top, or null if nothing is there. */
-export function restingSurface(x: number, z: number, r: number): number | null {
-  const W = WORLD;
-  const rho = Math.hypot(x, z);
-  if (rho + r < W.potTopR - W.potWall - 0.004) return W.soilY + W.soilMound;
-  if (rho - r > W.saucerR + 0.004 && rho + r < W.pedestalR - 0.004) return W.shelfY;
-  return null;
+/** How far a sphere (centre p, radius r) sinks into the ground. 0 when clear. */
+export function solidPenetration(p: Vec3, r: number): number {
+  return Math.max(0, terrainY(p[0], p[2]) + WORLD.soilMound - (p[1] - r));
+}
+
+/** Height of the moss an object would rest on at (x, z). */
+export function restingSurface(x: number, z: number, _r: number): number {
+  return terrainY(x, z) + WORLD.soilMound;
 }

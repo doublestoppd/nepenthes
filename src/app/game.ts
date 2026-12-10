@@ -78,7 +78,7 @@ export interface Snapshot {
 
 interface SaveFile {
   v: 1;
-  /** layout of the pot, pedestal and trellis the plant grew in (absent in saves from the first layout) */
+  /** layout of the surroundings the plant grew in (absent in saves from the first layout) */
   world?: number;
   plant: PlantState;
   look: LookSettings;
@@ -109,6 +109,8 @@ export class Game {
   private raf = 0;
   private follow = true;
   private demo = false;
+  private notice: string | null = null;
+  private noticeFrames = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.stage = new Stage(canvas);
@@ -132,7 +134,7 @@ export class Game {
     } else if (saved) {
       this.plant = saved.plant;
       if (saved.world !== WORLD_VERSION) {
-        // The plant grew round a trellis that no longer exists. Grow the same seed again, to the same age, in the new pot.
+        // The plant grew in surroundings that no longer exist. Grow the same seed again, to the same age, where it stands now.
         const old = saved.plant;
         this.plant = createPlant(old.seed, old.params);
         for (let d = 0; d < old.time; d++) {
@@ -169,8 +171,7 @@ export class Game {
     this.snap = this.makeSnapshot();
     if (regrown) {
       this.save();
-      // (said a moment later, once the picture is up)
-      setTimeout(() => this.say('New pot and trellis: your plant was regrown from its seed'), 1200);
+      this.notice = 'Now growing wild in the cloud forest: your plant was regrown from its seed';
     }
     this.raf = requestAnimationFrame(this.tick);
   }
@@ -199,6 +200,11 @@ export class Game {
 
   // ------------------------------------------------------------ loop
   private tick = (ms: number): void => {
+    // a notice from start-up is said once the picture has been up for a moment
+    if (this.notice && ++this.noticeFrames > 20) {
+      this.say(this.notice);
+      this.notice = null;
+    }
     this.raf = requestAnimationFrame(this.tick);
     const dt = Math.min(0.1, this.last ? (ms - this.last) / 1000 : 0.016);
     this.last = ms;

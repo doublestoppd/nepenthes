@@ -15,10 +15,10 @@ import { makeGenome, pitcherName } from './genome';
 import { makePitcherLook, makePitcherShape, rollMutation } from './pitcherGen';
 import { FLOWER_BLOOM_DAYS, FLOWER_FADE_DAYS, FLOWER_GROW_DAYS, LEAF_SENESCE_DAYS, PITCHER_SENESCE_DAYS, canFeed } from './timeline';
 import { type Axis, type AxisKind, type Env, type GrowthParams, type LeafOrgan, type PitcherOrgan, type PlantState, type StemNode, type TendrilOrgan, DEFAULT_PARAMS } from './types';
-import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, trellisBars } from './world';
+import { type Capsule, CapKind, WORLD, archY, restingSurface, solidPenetration, supportStems } from './world';
 
 const FULL = { grow: 1, wither: 0 };
-const BARS: Capsule[] = trellisBars();
+const BARS: Capsule[] = supportStems();
 const leafTag = (id: number): number => 100 + id;
 export const MAX_ROWS = 1000;
 
@@ -229,11 +229,11 @@ function extendAxis(st: PlantState, axis: Axis, env: Env, col: Colliders): boole
     if (climb > 0) {
       const d = distToTrellis(e);
       s -= climb * 12 * Math.min(0.25, Math.abs(d - gap)); // lean on the support
-      if (e[2] < WORLD.trellisZ + WORLD.barR + r + 0.002) s -= 5; // stay in front of it
+      if (e[2] < WORLD.supportZ + WORLD.barR + r + 0.002) s -= 5; // stay in front of it
     } else {
       s -= 8 * Math.max(0, Math.hypot(e[0], e[2]) - 0.07); // a rosette stays over its pot
     }
-    s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.trellisHalfW - 0.015));
+    s -= 6 * Math.max(0, Math.abs(e[0]) - (WORLD.supportHalfW - 0.015));
     s -= 6 * Math.max(0, e[2] - 0.12);
       const pen = col.penetration(prev.pos, e, r, (tag, kd) => tag === axis.id || kd === CapKind.leaf || kd === CapKind.tendril, 0.002);
     if (pen > 0) s -= 40 + 2000 * pen;
@@ -499,13 +499,14 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         const probe = yawFrame([bx, 0, bz], f);
         const mid = framePoint(probe, [0, 0, local[3]!.c[2]]);
         let by: number, rest = false;
+        const surf = restingSurface(mid[0], mid[2], rmax);
         if (!upper) {
-          const surf = restingSurface(mid[0], mid[2], rmax);
-          if (surf !== null) {
+          // a lower pitcher sits in the moss if its tendril can reach down to it; otherwise it hangs
+          if (T[1] - surf < Lt * 0.95) {
             by = surf + 0.004 + shape.height * 0.015;
             rest = true;
           } else {
-            by = Math.max(T[1] - Lt * rng.range(0.55, 0.92), WORLD.shelfY + 0.012);
+            by = Math.max(T[1] - Lt * rng.range(0.55, 0.92), surf + 0.012);
           }
         } else {
           by = T[1] - Lt * rng.range(0.3, 0.85);
@@ -530,7 +531,7 @@ function makeTendril(st: PlantState, axis: Axis, k: number, leaf: LeafOrgan, col
         if (bad) continue;
         let s = rng.range(0, 0.3) + (rest ? 3 : 0) - (rest ? 0.6 : 2) * Math.abs(D / Lt - 0.62) - 25 * crowd + 1.2 * bz;
         s -= 1.5 * Math.max(0, Math.abs(bx) - 0.3);
-        if (!upper && !rest) s -= 2 * (by - WORLD.shelfY);
+        if (!upper && !rest) s -= 2 * (by - surf);
         // a climbing tendril feels for something to hold: a place where it would meet a bar on the way is preferred
         if (upper && barInReach(T, B, Math.max(0, Math.max(Lt, D * 1.1) - D))) s += 1.4;
         if (s > bestScore) {

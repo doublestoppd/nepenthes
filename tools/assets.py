@@ -1,5 +1,5 @@
 # Prepares the downloaded Poly Haven files for the game: python3 tools/assets.py <download dir>
-# Expects lebombo_1k.hdr and the 1k JPGs of wood_floor (diff, nor_gl, arm) and beige_wall_001 (nor_gl, arm).
+# Expects mossy_forest_1k.hdr and the 1k JPGs (diff, nor) of forest_leaves_02, tree_bark_03 and mossy_rock.
 import sys, struct
 import numpy as np
 from PIL import Image
@@ -38,18 +38,17 @@ def write_hdr(p, im):
         f.write(b'#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n' + ('-Y %d +X %d\n' % (h, w)).encode())
         f.write(rgbe.tobytes())
 
-# the environment: turned so its window sits behind the plant (-z), and halved; reflections are blurred anyway
-im = read_hdr(src + 'lebombo_1k.hdr')
+# the environment: a photographed mossy forest, halved; reflections are blurred anyway
+im = read_hdr(src + 'mossy_forest_1k.hdr')
 h, w, _ = im.shape
-win = 0.63  # where the window is across the panorama
-im = np.roll(im, int(round((0.25 - win) * w)), axis=1)
 im = im.reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
-write_hdr(out + 'room_env.hdr', im)
+write_hdr(out + 'forest_env.hdr', im)
 
 def jpg(name, dst, q):
     Image.open(src + name).convert('RGB').save(out + dst, quality=q, optimize=True, progressive=True)
-jpg('wood_floor_diff_1k.jpg', 'floor_diff.jpg', 80)
-jpg('wood_floor_nor_gl_1k.jpg', 'floor_nor.jpg', 82)
-jpg('wood_floor_arm_1k.jpg', 'floor_arm.jpg', 78)
-jpg('beige_wall_001_nor_gl_1k.jpg', 'wall_nor.jpg', 82)
-jpg('beige_wall_001_arm_1k.jpg', 'wall_arm.jpg', 78)
+jpg('forest_leaves_02_diff.jpg', 'ground_diff.jpg', 80)
+jpg('forest_leaves_02_nor.jpg', 'ground_nor.jpg', 80)
+jpg('tree_bark_03_diff.jpg', 'bark_diff.jpg', 80)
+jpg('tree_bark_03_nor.jpg', 'bark_nor.jpg', 80)
+jpg('mossy_rock_diff.jpg', 'rock_diff.jpg', 80)
+jpg('mossy_rock_nor.jpg', 'rock_nor.jpg', 80)

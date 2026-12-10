@@ -1,4 +1,4 @@
-// The three.js stage: renderer, open scene (pedestal, pot, trellis, lamp), lights, plant view, camera, ambient life.
+// The three.js stage: renderer, the cloud forest, lights, mist, plant view, camera, ambient life.
 //
 // Budget (decided up front, for 60 fps on a recent phone with a mature plant):
 //   draw calls  <= 40 colour + <= 12 shadow    (plant = 4, scene ~ 10, life = 3)
@@ -7,13 +7,13 @@
 //   pixels      device pixel ratio capped at 2, no post-processing passes
 import * as THREE from 'three';
 import type { PlantState } from '../engine/types';
-import { WORLD } from '../engine/world';
+import { terrainY } from '../engine/world';
 import { AmbientLife } from './life';
 import { CameraRig } from './cameraRig';
 import { PlantView } from './plantView';
-import { type Room, buildRoom } from './room';
+import { type Forest, buildForest } from './forest';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import envUrl from '../assets/room_env.hdr?url';
+import envUrl from '../assets/forest_env.hdr?url';
 
 export interface LookSettings {
   /** key light azimuth (deg, 0 = from the viewer, negative = from the left) and elevation (deg) */
@@ -39,31 +39,17 @@ const sstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-/**
- * What the plant reflects: a dim room with the bright window behind it, the lamp overhead and a
- * soft wall of bounce light in front. Rendered once into the environment map.
- */
+/** What the plant reflects until the photographed forest has loaded: bright cloud above, dark green below. */
 function buildEnvScene(): THREE.Scene {
   const s = new THREE.Scene();
-  const basic = (r: number, g: number, b: number) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), side: THREE.DoubleSide });
-  const plane = (w: number, h: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0) => {
-    const q = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
-    q.position.set(x, y, z);
-    q.rotation.set(rx, ry, 0);
+  const half = (y: number, c: THREE.Color): void => {
+    const q = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide }));
+    q.position.y = y;
+    q.rotation.x = Math.PI / 2;
     s.add(q);
   };
-  const wall = basic(0.34, 0.37, 0.33);
-  plane(8, 5, wall, 0, 0.5, -2.6);
-  plane(8, 5, basic(0.42, 0.42, 0.4), 0, 0.5, 4);
-  plane(8, 5, wall, -4, 0.5, 0, 0, Math.PI / 2);
-  plane(8, 5, wall, 4, 0.5, 0, 0, Math.PI / 2);
-  plane(8, 8, basic(0.5, 0.5, 0.48), 0, 3, 0, Math.PI / 2);
-  plane(8, 8, basic(0.3, 0.2, 0.12), 0, -2, 0, Math.PI / 2);
-  // the window: sky above, foliage below
-  plane(2.2, 1.7, basic(4, 4.6, 5.6), 0, 1.5, -2.55);
-  plane(2.2, 1.3, basic(1.6, 2.6, 1.0), 0, 0.0, -2.55);
-  // the lamp
-  plane(0.7, 0.7, basic(10, 8.5, 6.5), 0, 2.9, 0.4, Math.PI / 2);
+  half(6, new THREE.Color(2.2, 2.4, 2.4));
+  half(-3, new THREE.Color(0.12, 0.2, 0.08));
   return s;
 }
 
@@ -82,11 +68,31 @@ float viewZ(vec2 uv) { float d = texture2D(tDepth, uv).x; return uNear * uFar / 
 float coc(float z) {
   float band = max(0.14 * uFocus + 0.05, 0.3);
   float off = max(0.0, z - uFocus - band);
-  return min(uH * 0.011, uBlur * uH * 0.012 * off / (z * uTanHalf * 2.0 + 0.2));
+  return min(uH * 0.006, uBlur * uH * 0.012 * off / (z * uTanHalf * 2.0 + 0.2));
 }
 // brightness as the eye sees it after tone mapping, so a bright edge counts no more than a dim one
 float fxl(vec3 c) { c = c / (1.0 + c); return sqrt(dot(c, vec3(0.299, 0.587, 0.114))); }
 uniform float uDrama;
+uniform vec3 uFogCol; uniform float uFogK; uniform vec3 uCamPos; uniform vec3 uCamX; uniform vec3 uCamY; uniform vec3 uCamZ; uniform float uAspect; uniform float uTime; uniform vec3 uSunDir;
+float fh(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float fn(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(fh(i), fh(i + vec3(1,0,0)), f.x), mix(fh(i + vec3(0,1,0)), fh(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(fh(i + vec3(0,0,1)), fh(i + vec3(1,0,1)), f.x), mix(fh(i + vec3(0,1,1)), fh(i + vec3(1,1,1)), f.x), f.y), f.z); }
+// The cloud the forest stands in. Mist thickens with distance and drifts in slow wisps; the air close round what the
+// camera is looking at stays clear, as it would to someone standing there, so the plant is never lost in it.
+vec3 mist(vec3 col, float z) {
+  vec2 nd = vUv * 2.0 - 1.0;
+  vec3 ray = uCamZ + uCamX * nd.x * uTanHalf * uAspect + uCamY * nd.y * uTanHalf;
+  float L = z * length(ray);
+  vec3 rd = normalize(ray);
+  float clear = 0.9 * uFocus + 0.4;
+  float Lf = max(0.0, L - clear);
+  vec3 pm = uCamPos + rd * (clear + min(Lf, 14.0) * 0.5);
+  float wisp = fn(pm * 0.4 + vec3(uTime * 0.05, 0.0, uTime * 0.03)) * 0.65 + fn(pm * 1.2 - vec3(uTime * 0.04, uTime * 0.012, 0.0)) * 0.35;
+  float f = 1.0 - exp(-uFogK * Lf * (0.3 + 1.4 * wisp));
+  float sun = pow(max(0.0, dot(rd, uSunDir)), 5.0);
+  return mix(col, uFogCol * (1.0 + 0.35 * max(0.0, rd.y) + 0.5 * sun), f);
+}
 // The "dramatic" colour grade, applied to the finished picture: more contrast with deep shadows, colour held back a
 // little, and a cool cast in the dark parts.
 vec3 grade(vec3 c) {
@@ -102,7 +108,7 @@ vec3 grade(vec3 c) {
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
   if (uLens < 0.5) {
-    gl_FragColor = vec4(texture2D(tColor, vUv).rgb, 1.0);
+    gl_FragColor = vec4(mist(texture2D(tColor, vUv).rgb, viewZ(vUv)), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   gl_FragColor.rgb = grade(gl_FragColor.rgb);
@@ -155,6 +161,7 @@ void main() {
     occ += smoothstep(0.003, 0.02, dz) * (1.0 - smoothstep(0.05, 0.12, dz));
   }
   col *= 1.0 - 0.68 * (occ / 6.0) * (1.0 - smoothstep(4.0, 10.0, c0));
+  col = mist(col, z);
   vec2 v = vUv - 0.5;
   col *= 1.0 - 0.32 * smoothstep(0.25, 0.95, dot(v, v) * 2.0);
   gl_FragColor = vec4(col, 1.0);
@@ -170,11 +177,10 @@ export class Stage {
   readonly plant = new PlantView();
   readonly life = new AmbientLife();
   private overlayScene = new THREE.Scene();
-  readonly room: Room;
+  readonly forest: Forest;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x554433, 0.7);
   private key = new THREE.DirectionalLight(0xffffff, 2);
   private back = new THREE.DirectionalLight(0xffffff, 1);
-  private lampLight = new THREE.SpotLight(0xffe2c0, 0, 4, 0.75, 0.7, 1.4);
   private time = 0;
   private lastWetT = 0;
   /** How wet the plant is, 1 just after misting; dries over most of a minute. */
@@ -193,7 +199,6 @@ export class Stage {
   private fpsN = 0;
   private tmp = new THREE.Color();
   private ray = new THREE.Raycaster();
-  private fog = new THREE.FogExp2(0x9fb0a8, 0.032);
   // lens pass
   private rt: THREE.WebGLRenderTarget | null = null;
   private postScene = new THREE.Scene();
@@ -225,8 +230,8 @@ export class Stage {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(buildEnvScene(), 0.03).texture;
     pmrem.dispose();
-    // A photographed room (Poly Haven "Lebombo", CC0) takes over as the environment once it has loaded: real windows,
-    // walls and floor to reflect. The drawn one above stays if it never arrives.
+    // A photographed forest (Poly Haven "Mossy Forest", CC0) takes over as the environment once it has loaded: real
+    // sky, trunks and moss to reflect. The drawn one above stays if it never arrives.
     new HDRLoader().load(envUrl, (hdr) => {
       hdr.mapping = THREE.EquirectangularReflectionMapping;
       const gen = new THREE.PMREMGenerator(this.renderer);
@@ -238,7 +243,6 @@ export class Stage {
       gen.dispose();
     });
 
-    this.scene.fog = this.fog;
     // if the browser takes the graphics context away (memory pressure on a phone), let it be given back and rebuild
     canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
     canvas.addEventListener('webglcontextrestored', () => {
@@ -251,7 +255,9 @@ export class Stage {
     this.postMat = new THREE.ShaderMaterial({
       uniforms: {
         tColor: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() },
-        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 1 }, uTanHalf: { value: 0.3 }, uH: { value: 800 }, uLens: { value: 1 }, uDrama: { value: 1 },
+        uNear: { value: 0.05 }, uFar: { value: 30 }, uFocus: { value: 2 }, uBlur: { value: 0.45 }, uTanHalf: { value: 0.3 }, uH: { value: 800 }, uLens: { value: 1 }, uDrama: { value: 1 },
+        uFogCol: { value: new THREE.Color() }, uFogK: { value: 0.05 }, uCamPos: { value: new THREE.Vector3() }, uCamX: { value: new THREE.Vector3() }, uCamY: { value: new THREE.Vector3() },
+        uCamZ: { value: new THREE.Vector3() }, uAspect: { value: 1 }, uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       },
       depthTest: false,
       depthWrite: false,
@@ -261,8 +267,8 @@ export class Stage {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
     quad.frustumCulled = false;
     this.postScene.add(quad);
-    this.room = buildRoom();
-    this.scene.add(this.room.group, this.plant.group, this.life.group);
+    this.forest = buildForest();
+    this.scene.add(this.forest.group, this.plant.group, this.life.group);
     this.overlayScene.add(this.life.overlay);
     this.scene.add(this.hemi, this.key, this.key.target, this.back, this.back.target);
     this.key.castShadow = true;
@@ -276,14 +282,12 @@ export class Stage {
     sc.far = 9;
     this.key.shadow.bias = -0.0004;
     this.key.shadow.normalBias = 0.0025;
-    this.key.shadow.radius = 2.6;
+    this.key.shadow.radius = 3.4;
     this.key.target.position.set(0, 0.1, -0.1);
     this.back.target.position.set(0, 0.2, 0);
-    this.lampLight.position.copy(this.room.lampPos);
-    this.lampLight.target.position.set(0, -0.2, 0);
-    this.scene.add(this.lampLight, this.lampLight.target);
 
     this.rig = new CameraRig(canvas);
+    this.rig.groundAt = terrainY;
     this.resize();
     this.rig.frameAll(true);
   }
@@ -315,12 +319,12 @@ export class Stage {
         wide = Math.max(wide, Math.hypot(l.anchor[0] + l.dir[0] * l.shape.length * k, l.anchor[2] + l.dir[2] * l.shape.length * k));
       }
     }
-    // the whole-plant view frames the plant, its pot and the top of the pedestal; a little of the widest leaves may run off
+    // the whole-plant view frames the plant and the moss it stands in; a little of the widest leaves may run off
     const hw = Math.max(0.3, wide * 0.9 + 0.03);
-    this.rig.home = { minX: -hw, maxX: hw, minY: WORLD.shelfY - 0.12, maxY: Math.max(0.5, tipY + 0.1) };
-    this.rig.bounds = { minX: -0.7, maxX: 0.7, minY: WORLD.floorY - 0.04, maxY: Math.max(1.6, top + 0.3) };
-    this.rig.floorY = WORLD.floorY;
-    this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: Math.max(0.3, top + 0.05) };
+    this.rig.home = { minX: -hw, maxX: hw, minY: -0.1, maxY: Math.max(0.5, tipY + 0.1) };
+    this.rig.bounds = { minX: -0.58, maxX: 0.58, minY: -0.45, maxY: Math.max(1.6, top + 0.3) };
+    this.rig.floorY = -0.9;
+    this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.05, maxY: Math.max(0.3, top + 0.05) };
   }
 
   private applyTimeOfDay(): void {
@@ -336,43 +340,30 @@ export class Stage {
     const sweep = Math.cos((Math.PI * (h - 6)) / 12);
     const sun = new THREE.Vector3(-sweep * 0.75, Math.max(elev, -0.2) * 0.85 + 0.08, -0.8).normalize();
     const sunCol = lerpC(C(0xfff3df), C(0xff9d52), warm, new THREE.Color()).multiplyScalar(day);
-    // key light from the room side: carries the shadows
+    // the sun through the cloud: soft, but still from one side, so the plant has a lit and a shaded side
     const az = (this.look.lightAz * Math.PI) / 180, el = (this.look.lightEl * Math.PI) / 180;
     const kd = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     this.key.position.copy(this.key.target.position).addScaledVector(kd, 4);
-    lerpC(C(0x8ea6ff), lerpC(C(0xffe6c4), C(0xffa862), warm, T), day, this.key.color);
-    // the sun does the work by day: strong, warm and from one side, with little fill, so the plant has a lit and a shaded side
-    this.key.intensity = 0.4 + 5.6 * day;
-    // window light from behind: rim and translucency
+    lerpC(C(0x8ea6ff), lerpC(C(0xfff0dc), C(0xffb070), warm, T), day, this.key.color);
+    this.key.intensity = 0.9 + 2.85 * day;
+    // brighter cloud behind: rim and translucency
     this.back.position.copy(this.back.target.position).addScaledVector(sun.clone().setY(Math.max(0.25, sun.y)), 4);
     lerpC(C(0x7f9cff), sunCol.clone().multiplyScalar(1 / Math.max(day, 0.001)), day, this.back.color);
-    // most of the window light reaches the plant as translucency and rim (see the plant shader); only a little as plain diffuse,
-    // because this light casts no shadows and would flatten the crown
-    const backFull = 0.3 + 3.1 * day;
+    const backFull = 0.3 + 2.4 * day;
     this.back.intensity = 0.1 + 0.4 * day;
-    lerpC(C(0x27365c), lerpC(C(0xc4d9ff), C(0xf2c4b0), warm, T), day, this.hemi.color);
-    lerpC(C(0x0d0f16), C(0x5b4a3a), day, this.hemi.groundColor);
-    // little fill by day: the shaded side of each leaf and pitcher is meant to fall away
-    this.hemi.intensity = 0.15 - 0.075 * day;
-    this.scene.environmentIntensity = (0.15 + 0.13 * day) * this.envGain;
+    // the cloud lights everything from all round; the moss below sends up green
+    lerpC(C(0x4a64a0), lerpC(C(0xdce8e6), C(0xe6d6cc), warm, T), day, this.hemi.color);
+    lerpC(C(0x101a22), C(0x3a4a26), day, this.hemi.groundColor);
+    this.hemi.intensity = 0.34 + 0.32 * day;
+    this.scene.environmentIntensity = (0.15 + 0.2 * day) * this.envGain;
     this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
-    // grow lamp: on by day
-    const lampOn = sstep(0.35, 0.6, day);
-    // after dark it stays on low and warm, like a night light, and the candle is lit
-    const evening = 1 - sstep(0.25, 0.7, day);
-    // by day the lamp only tops up from above; at full strength it fills the shadows the sun makes
-    this.lampLight.intensity = 0.75 * lampOn + 4.2 * evening;
-    lerpC(C(0xffe2c0), C(0xffb46a), evening, this.lampLight.color);
-    this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn + 0.5 * evening;
-    this.room.bulb.color.setRGB(0.12 + 2.6 * lampOn + 1.6 * evening, 0.12 + 2.2 * lampOn + 1.0 * evening, 0.14 + 1.7 * lampOn + 0.45 * evening);
-    // sky
-    const s = this.room.sky;
-    // the open space round the set: a quiet backdrop, darker overhead, that the plant stands out against by day and
-    // that falls to near black at night so the lamp makes a pool of light
-    lerpC(C(0x04060b), lerpC(C(0x5f7486), C(0x6b6a80), warm, T), day, s.uTop.value);
-    lerpC(C(0x0a0d14), lerpC(C(0xa9b3b1), C(0xc9a58c), warm, T), day, s.uHorizon.value);
-    lerpC(C(0x050608), lerpC(C(0x6e6c67), C(0x75665a), warm, T), day, s.uGround.value);
-    this.fog.color.copy(s.uHorizon.value);
+    // the cloud and the mist
+    const s = this.forest.sky;
+    lerpC(C(0x1c2a44), lerpC(C(0xe6ecea), C(0xdccfc6), warm, T), day, s.uTop.value);
+    lerpC(C(0x16233a), lerpC(C(0xb4c2be), C(0xb9aaa0), warm, T), day, s.uHorizon.value);
+    const pu = this.postMat.uniforms;
+    (pu.uFogCol!.value as THREE.Color).copy(s.uHorizon.value).multiplyScalar(0.55 + 0.25 * day);
+    (pu.uSunDir!.value as THREE.Vector3).copy(sun);
     // plant shader lights (view space)
     const u = this.plant.mats.uniforms;
     const view = this.rig.camera.matrixWorldInverse;
@@ -381,11 +372,10 @@ export class Stage {
     u.uBackCol.value.copy(this.back.color).multiplyScalar(backFull);
     u.uKeyCol.value.copy(this.key.color).multiplyScalar(this.key.intensity);
     u.uRimCol.value.copy(this.back.color).multiplyScalar(0.2 + 1.15 * day);
-    // dapple is laid out across the sun's direction, so it falls on the plant as a cast pattern would
+    // light falls through the canopy in soft moving patches
     u.uDapX.value.set(kd.z, 0, -kd.x).normalize();
     u.uDapY.value.crossVectors(kd, u.uDapX.value).normalize();
-    // (no window now, so nothing casts a dappled pattern)
-    u.uDapple.value = 0;
+    u.uDapple.value = 0.35 * day;
     u.uDapT.value = this.time;
     this.wet = Math.max(0, this.wet - Math.max(0, this.time - this.lastWetT) / 45);
     this.lastWetT = this.time;
@@ -422,17 +412,7 @@ export class Stage {
     this.dryNow += (this.dry - this.dryNow) * Math.min(1, dt * 0.8);
     u.uDry.value = this.dryNow;
     this.applyTimeOfDay();
-    // the lamp sways a few millimetres
-    // (on its long cord a small angle is already a few centimetres at the shade)
-    // seen from above the lamp would hide the plant under it, so it fades away as the camera climbs past it
-    const lampFade = 1 - sstep(this.room.lampPos.y - 0.1, this.room.lampPos.y + 0.45, this.rig.camera.position.y);
-    this.room.lamp.visible = lampFade > 0.01;
-    this.room.lamp.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh) (m.material as THREE.Material).opacity = lampFade;
-    });
-    this.room.lamp.rotation.z = 0.0028 * Math.sin(this.time * 0.9);
-    this.room.lamp.rotation.x = 0.0019 * Math.sin(this.time * 0.63 + 1);
+    this.forest.update(this.time, this.look.wind);
     const hover: THREE.Vector3[] = [];
     for (const s of this.plant.spots.values()) if (viewTime > s.pitcher.openAt && viewTime < s.pitcher.dieAt) hover.push(new THREE.Vector3(...s.anchors.mouth));
     this.life.update(dt, this.time, hover, this.daylight);
@@ -475,6 +455,11 @@ export class Stage {
     u.uTanHalf!.value = Math.tan((cam.fov * Math.PI) / 360);
     u.uH!.value = size.y;
     u.uLens!.value = lens ? 1 : 0;
+    u.uAspect!.value = cam.aspect;
+    u.uTime!.value = this.time;
+    (u.uCamPos!.value as THREE.Vector3).copy(cam.position);
+    cam.matrixWorld.extractBasis(u.uCamX!.value as THREE.Vector3, u.uCamY!.value as THREE.Vector3, u.uCamZ!.value as THREE.Vector3);
+    (u.uCamZ!.value as THREE.Vector3).negate();
     // (full strength by day; eased at night, where the picture is dark already and would otherwise sink into black)
     u.uDrama!.value = this.look.drama === false ? 0 : 0.3 + 0.7 * this.daylight;
     this.renderer.render(this.postScene, this.postCam);

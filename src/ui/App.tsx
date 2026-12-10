@@ -204,7 +204,7 @@ export function App({ game }: { game: Game }) {
           <div className="welcome" role="dialog" aria-label="Welcome">
             <h2>A seed has been sown</h2>
             <p>
-              This is a <i>Nepenthes</i>, a tropical pitcher plant. It starts as a small rosette, then climbs the trellis as a vine. Every leaf ends in a tendril, and every tendril can grow a pitcher.
+              This is a <i>Nepenthes</i>, a tropical pitcher plant. It starts as a small rosette, then scrambles up a shrub as a vine, here in the mossy cloud forest it comes from. Every leaf ends in a tendril, and every tendril can grow a pitcher.
             </p>
             <p>Keep it watered and misted, and drop an insect into an open pitcher now and then. Drag to turn the plant round, scroll or pinch to zoom, drag with two fingers to slide the view, tap a pitcher to meet it.</p>
             <div className="cardbtns">

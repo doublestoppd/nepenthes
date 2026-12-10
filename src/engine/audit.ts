@@ -5,10 +5,10 @@ import { leafHalfWidth, leafMidrib } from '../geom/leaf';
 import { PitcherForm } from '../geom/pitcher';
 import { segSegDist } from './collide';
 import type { LeafOrgan, PitcherOrgan, PlantState } from './types';
-import { solidPenetration, trellisBars } from './world';
+import { solidPenetration, supportStems } from './world';
 
 const FULL = { grow: 1, wither: 0 };
-const BARS = trellisBars();
+const BARS = supportStems();
 
 export interface Audit {
   leaves: number;

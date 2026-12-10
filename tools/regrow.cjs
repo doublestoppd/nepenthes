@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
   await ctx.addInitScript((raw) => { if (!sessionStorage.getItem('done')) { sessionStorage.setItem('done', '1'); localStorage.setItem('nepenthes.save.v1', raw); } }, raw);
   await p.goto('http://localhost:5173/?worker=0');
   await p.waitForFunction('window.__ready', null, { timeout: 90000 });
-  for (let i = 0; i < 6; i++) { await p.waitForTimeout(500); const t = await p.evaluate(() => document.querySelector('.toast')?.textContent ?? null); if (t) { console.log('toast:', t); break; } }
+  for (let i = 0; i < 60; i++) { await p.waitForTimeout(500); const t = await p.evaluate(() => document.querySelector('.toast')?.textContent ?? null); if (t) { console.log('toast:', t); break; } }
   console.log(JSON.stringify(await p.evaluate(() => ({ time: +window.game.plant.time.toFixed(1), nodes: window.game.plant.axes[0].nodes.length, world: JSON.parse(localStorage.getItem('nepenthes.save.v1')).world }))));
   await p.screenshot({ path: process.argv[2] });
   await b.close();

@@ -38,6 +38,8 @@ export class CameraRig {
   focusBox: ViewBounds = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: 1.2 };
   /** the camera never goes below this height */
   floorY = -1;
+  /** height of the ground at a point; the camera is kept above it */
+  groundAt: ((x: number, z: number) => number) | null = null;
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch = 0;
   private moved = 0;
@@ -74,7 +76,7 @@ export class CameraRig {
     const g = this.goal, f = this.focusBox, b = this.bounds;
     g.d = Math.min(this.maxDist(), Math.max(this.minDist, g.d));
     g.pitch = Math.min(PITCH_MAX, Math.max(PITCH_MIN, g.pitch));
-    // the point looked at stays on the plant and its pedestal
+    // the point looked at stays on the plant
     g.x = Math.min(f.maxX, Math.max(f.minX, g.x));
     g.z = Math.min(f.maxX, Math.max(f.minX, g.z));
     g.y = Math.min(Math.max(f.maxY, b.minY), Math.max(f.minY, g.y));
@@ -163,6 +165,11 @@ export class CameraRig {
     c.d *= Math.exp(Math.log(g.d / c.d) * k);
     const cp = Math.cos(c.pitch);
     this.camera.position.set(c.x + c.d * Math.sin(c.yaw) * cp, c.y + c.d * Math.sin(c.pitch), c.z + c.d * Math.cos(c.yaw) * cp);
+    if (this.groundAt) {
+      // close to the plant the camera may come down to the moss; further out it stays above the ferns
+      const p = this.camera.position, rho = Math.hypot(p.x, p.z), t = Math.min(1, Math.max(0, (rho - 0.5) / 1.2));
+      p.y = Math.max(p.y, this.groundAt(p.x, p.z) + 0.08 + 0.5 * t * t * (3 - 2 * t));
+    }
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(c.x, c.y, c.z);
     this.camera.near = Math.max(0.03, c.d * 0.12);
