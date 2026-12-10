@@ -14,6 +14,8 @@ export class CameraRig {
   private cur = { x: 0, y: 0.1, d: 4, z: 0 };
   private goal = { x: 0, y: 0.1, d: 4, z: 0 };
   bounds: ViewBounds = { minX: -0.6, maxX: 0.6, minY: -1.05, maxY: 1.4 };
+  /** The box the whole-plant view fits: the plant and its pot. Without one, the whole of bounds is shown. */
+  home: ViewBounds | null = null;
   readonly minDist = 0.3;
   /** Where the centre of the view may be. */
   focusBox: ViewBounds = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: 1.2 };
@@ -69,10 +71,20 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
     this.clampGoal();
   }
+  /** Distance and centre height of the whole-plant view: the plant box fitted between the title and the buttons. */
+  private homeView(): { x: number; y: number; d: number } {
+    const b = this.bounds, h = this.home;
+    if (!h) return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, d: this.maxDist() };
+    const top = 0.08, bottom = this.camera.aspect < 0.8 ? 0.17 : 0.11, m = 1.06;
+    const viewH = Math.max(((h.maxY - h.minY) * m) / (1 - top - bottom), ((h.maxX - h.minX) * m) / this.camera.aspect);
+    const d = Math.min(this.maxDist(), viewH / (2 * this.tanHalf()));
+    const shown = 2 * d * this.tanHalf();
+    return { x: (h.minX + h.maxX) / 2, y: (h.minY + h.maxY) / 2 - ((bottom - top) / 2) * shown, d };
+  }
   /** Whole-plant view. */
   frameAll(immediate = false): void {
-    const b = this.bounds;
-    this.goal = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, d: this.maxDist(), z: 0 };
+    this.goal = { ...this.homeView(), z: 0 };
+    this.clampGoal();
     if (immediate) this.cur = { ...this.goal };
   }
   /** Close view of a point (a pitcher). */
@@ -89,7 +101,7 @@ export class CameraRig {
     this.cur = { ...this.goal };
   }
   isWide(): boolean {
-    return this.goal.d > this.maxDist() * 0.97;
+    return this.goal.d > this.homeView().d * 0.97;
   }
   zoomFraction(): number {
     return (this.cur.d - this.minDist) / (this.maxDist() - this.minDist);

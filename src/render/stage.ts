@@ -114,7 +114,7 @@ void main() {
     float dz = z - viewZ(vUv + vec2(cos(a), sin(a)) * r * uPx);
     occ += smoothstep(0.003, 0.02, dz) * (1.0 - smoothstep(0.05, 0.12, dz));
   }
-  col *= 1.0 - 0.5 * (occ / 6.0) * (1.0 - smoothstep(4.0, 10.0, c0));
+  col *= 1.0 - 0.68 * (occ / 6.0) * (1.0 - smoothstep(4.0, 10.0, c0));
   vec2 v = vUv - 0.5;
   col *= 1.0 - 0.32 * smoothstep(0.25, 0.95, dot(v, v) * 2.0);
   gl_FragColor = vec4(col, 1.0);
@@ -257,8 +257,22 @@ export class Stage {
 
   /** Fit the pan/zoom limits to the plant's current height. */
   setPlantBounds(st: PlantState, t: number): void {
-    let top = 0.35;
-    for (const a of st.axes) for (const n of a.nodes) if (n.bornAt <= t && n.pos[1] > top) top = n.pos[1];
+    let top = 0.35, tipY = 0.2, wide = 0.2;
+    for (const a of st.axes) for (const n of a.nodes) {
+      if (n.bornAt > t) continue;
+      if (n.pos[1] > top) top = n.pos[1];
+      tipY = Math.max(tipY, n.pos[1]);
+      wide = Math.max(wide, Math.abs(n.pos[0]));
+      const l = n.leaf;
+      if (l && l.bornAt <= t && l.shedAt > t) {
+        const k = Math.min(1, (t - l.bornAt) / Math.max(1, l.growDays));
+        tipY = Math.max(tipY, l.anchor[1] + l.dir[1] * l.shape.length * k);
+        wide = Math.max(wide, Math.abs(l.anchor[0] + l.dir[0] * l.shape.length * k));
+      }
+    }
+    // the whole-plant view frames the plant and its pot, not the room; a little of the widest leaves may run off
+    const hw = Math.max(0.3, wide * 0.9 + 0.03);
+    this.rig.home = { minX: -hw, maxX: hw, minY: WORLD.shelfY - 0.07, maxY: Math.max(0.5, tipY + 0.1) };
     this.rig.bounds = { minX: -0.62, maxX: 0.62, minY: WORLD.floorY - 0.04, maxY: Math.max(1.6, top + 0.3) };
     this.rig.focusBox = { minX: -0.34, maxX: 0.34, minY: -0.8, maxY: Math.max(0.3, top + 0.05) };
   }
@@ -284,24 +298,26 @@ export class Stage {
     this.key.position.copy(this.key.target.position).addScaledVector(kd, 4);
     lerpC(C(0x8ea6ff), lerpC(C(0xffe6c4), C(0xffa862), warm, T), day, this.key.color);
     // the sun does the work by day: strong, warm and from one side, with little fill, so the plant has a lit and a shaded side
-    this.key.intensity = 0.4 + 4.4 * day;
+    this.key.intensity = 0.4 + 5.6 * day;
     // window light from behind: rim and translucency
     this.back.position.copy(this.back.target.position).addScaledVector(sun.clone().setY(Math.max(0.25, sun.y)), 4);
     lerpC(C(0x7f9cff), sunCol.clone().multiplyScalar(1 / Math.max(day, 0.001)), day, this.back.color);
     // most of the window light reaches the plant as translucency and rim (see the plant shader); only a little as plain diffuse,
     // because this light casts no shadows and would flatten the crown
-    const backFull = 0.3 + 2.5 * day;
+    const backFull = 0.3 + 3.1 * day;
     this.back.intensity = 0.1 + 0.4 * day;
     lerpC(C(0x27365c), lerpC(C(0xc4d9ff), C(0xf2c4b0), warm, T), day, this.hemi.color);
     lerpC(C(0x0d0f16), C(0x5b4a3a), day, this.hemi.groundColor);
-    this.hemi.intensity = 0.15 - 0.03 * day;
+    // little fill by day: the shaded side of each leaf and pitcher is meant to fall away
+    this.hemi.intensity = 0.15 - 0.075 * day;
     this.scene.environmentIntensity = (0.15 + 0.13 * day) * this.envGain;
     this.renderer.toneMappingExposure = 1.25 - 0.33 * day;
     // grow lamp: on by day
     const lampOn = sstep(0.35, 0.6, day);
     // after dark it stays on low and warm, like a night light, and the candle is lit
     const evening = 1 - sstep(0.25, 0.7, day);
-    this.lampLight.intensity = 1.5 * lampOn + 1.7 * evening;
+    // by day the lamp only tops up from above; at full strength it fills the shadows the sun makes
+    this.lampLight.intensity = 0.75 * lampOn + 4.2 * evening;
     lerpC(C(0xffe2c0), C(0xffb46a), evening, this.lampLight.color);
     this.room.glow.value = evening;
     this.room.lampGlow.emissiveIntensity = 0.02 + 1.3 * lampOn + 0.5 * evening;
@@ -311,6 +327,11 @@ export class Stage {
     lerpC(C(0x070b18), lerpC(C(0x3f86d8), C(0x5a6fb0), warm, T), day, s.uTop.value);
     lerpC(C(0x111a30), lerpC(C(0xcfe4f6), C(0xffb680), warm, T), day, s.uHorizon.value);
     lerpC(C(0x06090c), lerpC(C(0x4d7c3a), C(0x4a4a2c), warm, T), day, s.uGround.value);
+    // the view outside is held a little under the plant by day, so the plant is the brightest thing in the frame
+    const outside = 1 - 0.24 * day;
+    s.uTop.value.multiplyScalar(outside);
+    s.uHorizon.value.multiplyScalar(outside);
+    s.uGround.value.multiplyScalar(outside);
     s.uNight.value = 1 - day;
     s.uTime.value = this.time;
     // a little haze in the humid air: far things sit back
@@ -330,7 +351,7 @@ export class Stage {
     u.uKeyDir.value.copy(kd).transformDirection(view);
     u.uBackCol.value.copy(this.back.color).multiplyScalar(backFull);
     u.uKeyCol.value.copy(this.key.color).multiplyScalar(this.key.intensity);
-    u.uRimCol.value.copy(this.back.color).multiplyScalar(0.12 + 0.6 * day);
+    u.uRimCol.value.copy(this.back.color).multiplyScalar(0.2 + 1.15 * day);
     // dapple is laid out across the sun's direction, so it falls on the plant as a cast pattern would
     u.uDapX.value.set(kd.z, 0, -kd.x).normalize();
     u.uDapY.value.crossVectors(kd, u.uDapX.value).normalize();
