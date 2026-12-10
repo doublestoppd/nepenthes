@@ -29,6 +29,11 @@ export interface LookSettings {
   drama?: boolean;
   /** true = draw at reduced quality (fewer pixels, smaller shadow map) for a slow device; off by default */
   reduced?: boolean;
+  /**
+   * true = full sharpness (up to three device pixels per point) and no frame-rate limit. Off by default: a phone run
+   * flat out like that heats up within a minute and then throttles itself to half speed.
+   */
+  maxQuality?: boolean;
 }
 export const DEFAULT_LOOK: LookSettings = { lightAz: -58, lightEl: 50, wind: 1, hour: null };
 
@@ -217,8 +222,7 @@ export class Stage {
     this.renderer = // no antialiasing on the canvas itself: the scene is always drawn into one antialiased off-screen buffer and copied
     // across, so a second set of samples on the canvas would only be paid for and thrown away
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    // up to three device pixels per point: the full resolution of a current phone screen
-    this.renderer.setPixelRatio(Math.min(3, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(this.wantedPixelRatio());
     const gl = this.renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     this.gpu = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? 'unknown');
@@ -390,7 +394,17 @@ export class Stage {
     return [v.x, v.y, v.z];
   }
 
+  /** Device pixels per point: two normally, up to the screen's full three at maximum quality. */
+  private wantedPixelRatio(): number {
+    return Math.min(this.look.maxQuality ? 3 : 2, window.devicePixelRatio || 1);
+  }
+
   frame(dt: number, st: PlantState, viewTime: number, selectedRow: number): void {
+    if (this.renderer.getPixelRatio() !== this.wantedPixelRatio()) {
+      this.renderer.setPixelRatio(this.wantedPixelRatio());
+      this.lastW = this.lastH = 0;
+      this.resize();
+    }
     this.time += dt;
     // the frame rate is measured on the real clock: the time step handed in is capped, which would hide a crawl
     const nowMs = performance.now();

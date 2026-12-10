@@ -152,17 +152,6 @@ export function runDiag(game: Game): void {
       cv.style.visibility = 'hidden';
       await still('canvas hidden');
       cv.style.visibility = '';
-      const pr = stage.renderer.getPixelRatio();
-      stage.renderer.setPixelRatio(1);
-      stage.lastW = stage.lastH = 0;
-      stage.resize();
-      await wait(800);
-      await still('pixel ratio 1 (a third the size)');
-      stage.renderer.setPixelRatio(pr);
-      stage.lastW = stage.lastH = 0;
-      stage.resize();
-      await wait(800);
-      await still('back to full size');
       const mem = (performance as Loose).memory;
       if (mem) log(`js heap ${(mem.usedJSHeapSize / 1048576).toFixed(0)} MB`);
     } catch (e) {

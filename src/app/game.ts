@@ -114,6 +114,7 @@ export class Game {
     this.demo = q.has('demo') || q.has('diag');
     if (q.get('lens') === '0') this.stage.look.lens = false;
     if (q.get('reduced') === '1') this.stage.look.reduced = true;
+    if (q.get('max') === '1') this.stage.look.maxQuality = true;
     if (q.get('drama') === '0') this.stage.look.drama = false;
     const saved = this.demo ? null : this.load();
     let regrown = false;
@@ -202,6 +203,9 @@ export class Game {
       this.notice = null;
     }
     this.raf = requestAnimationFrame(this.tick);
+    // Thirty pictures a second unless maximum quality is on: the graphics chip then rests between frames instead of
+    // racing, which is what keeps a phone cool. (The margin lets every second frame of a 60 Hz screen through.)
+    if (!this.stage.look.maxQuality && this.last && ms - this.last < 1000 / 30 - 4) return;
     const dt = Math.min(0.1, this.last ? (ms - this.last) / 1000 : 0.016);
     this.last = ms;
     // The clock runs on while growing, and on to the engine's time after a pause, so nothing grown stays unseen.

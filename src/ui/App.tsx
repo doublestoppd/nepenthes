@@ -95,10 +95,15 @@ function Advanced({ game, s, close }: { game: Game; s: Snapshot; close: () => vo
           <input type="checkbox" checked={s.look.drama !== false} onChange={(e) => game.setLook({ drama: e.target.checked })} />
         </label>
         <label className="row">
+          <span>Maximum quality (may heat a phone)</span>
+          <input type="checkbox" checked={s.look.maxQuality === true} onChange={(e) => game.setLook({ maxQuality: e.target.checked })} />
+        </label>
+        <p className="hint">Off: two device pixels per point and 30 frames a second, which a phone can keep up without getting hot. On: the screen's full sharpness and no frame-rate limit.</p>
+        <label className="row">
           <span>Reduce quality (for a slow device)</span>
           <input type="checkbox" checked={s.look.reduced === true} onChange={(e) => game.setLook({ reduced: e.target.checked })} />
         </label>
-        <p className="hint">Off: always full resolution and full shadows, at whatever frame rate the device manages. On: 60% resolution and a smaller shadow map. Nothing is lowered automatically.</p>
+        <p className="hint">On: 60% resolution and a smaller shadow map. Nothing is lowered automatically.</p>
         <label className="row">
           <span>Time of day</span>
           <input type="range" min={0} max={24} step={0.25} value={s.look.hour ?? s.hour} onChange={(e) => game.setLook({ hour: Number(e.target.value) })} />
